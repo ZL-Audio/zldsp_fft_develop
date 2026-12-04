@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <random>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -100,6 +102,34 @@ namespace zlbenchmark {
             else return all_finite(aos_);
         }
     };
+
+#if defined(ZLB_ALL_APIS) || defined(ENABLE_ZLDSP)
+    // A plan behind the CFFT/RFFT API, with a scratch of its own. The scratch is filled with NaN
+    // before every call, so a transform that reads scratch it has not written gives a non-finite result.
+    template <typename Plan>
+    class PlanFFT {
+        Plan plan_;
+        hwy::AlignedFreeUniquePtr<F[]> scratch_;
+
+    public:
+        explicit PlanFFT(int order) : plan_(order),
+            scratch_(hwy::AllocateAligned<F>(std::max<size_t>(1, plan_.get_scratch_size()))) {}
+        template <typename... Args>
+        void forward(Args... args) { plan_.forward(args..., scratch()); }
+        template <typename... Args>
+        void backward(Args... args) { plan_.backward(args..., scratch()); }
+        template <typename... Args>
+        void forward_sqr_mag(Args... args) { plan_.forward_sqr_mag(args..., scratch()); }
+        template <typename... Args>
+        void convolve(Args... args) { plan_.convolve(args..., scratch()); }
+
+    private:
+        std::span<F> scratch() {
+            std::fill_n(scratch_.get(), plan_.get_scratch_size(), std::numeric_limits<F>::quiet_NaN());
+            return {scratch_.get(), plan_.get_scratch_size()};
+        }
+    };
+#endif
 
     template <bool Backward, bool InputSoA = false, bool OutputSoA = false, typename FFT = CFFTClass>
     struct CfftCase {
@@ -309,29 +339,29 @@ namespace zlbenchmark {
 
     // Accuracy and throughput share all public API cases. Throughput additionally
     // measures three separate forward/multiply/backward convolution baselines.
-    template <typename Visit>
+    template <typename RealFFT = RFFTClass, typename ComplexFFT = CFFTClass, typename Visit>
     void for_each_case(Visit visit) {
 #ifdef ZLB_REAL_FFT
-        visit.template operator()<RfftCase<false>>();
-        visit.template operator()<RfftCase<true>>();
+        visit.template operator()<RfftCase<false, false, false, RealFFT>>();
+        visit.template operator()<RfftCase<true, false, false, RealFFT>>();
 #ifdef ZLB_ALL_APIS
-        visit.template operator()<RfftCase<false, true>>();
-        visit.template operator()<RfftCase<true, true>>();
-        visit.template operator()<RfftCase<false, false, true>>();
-        visit.template operator()<ConvolveCase<ConvolveLayout::kComplexAoS>>();
-        visit.template operator()<ConvolveCase<ConvolveLayout::kComplexSoA>>();
-        visit.template operator()<ConvolveCase<ConvolveLayout::kReal>>();
+        visit.template operator()<RfftCase<false, true, false, RealFFT>>();
+        visit.template operator()<RfftCase<true, true, false, RealFFT>>();
+        visit.template operator()<RfftCase<false, false, true, RealFFT>>();
+        visit.template operator()<ConvolveCase<ConvolveLayout::kComplexAoS, true, RealFFT>>();
+        visit.template operator()<ConvolveCase<ConvolveLayout::kComplexSoA, true, RealFFT>>();
+        visit.template operator()<ConvolveCase<ConvolveLayout::kReal, true, RealFFT>>();
 #endif
 #else
-        visit.template operator()<CfftCase<false>>();
-        visit.template operator()<CfftCase<true>>();
+        visit.template operator()<CfftCase<false, false, false, ComplexFFT>>();
+        visit.template operator()<CfftCase<true, false, false, ComplexFFT>>();
 #ifdef ZLB_ALL_APIS
-        visit.template operator()<CfftCase<false, false, true>>();
-        visit.template operator()<CfftCase<true, false, true>>();
-        visit.template operator()<CfftCase<false, true, false>>();
-        visit.template operator()<CfftCase<true, true, false>>();
-        visit.template operator()<CfftCase<false, true, true>>();
-        visit.template operator()<CfftCase<true, true, true>>();
+        visit.template operator()<CfftCase<false, false, true, ComplexFFT>>();
+        visit.template operator()<CfftCase<true, false, true, ComplexFFT>>();
+        visit.template operator()<CfftCase<false, true, false, ComplexFFT>>();
+        visit.template operator()<CfftCase<true, true, false, ComplexFFT>>();
+        visit.template operator()<CfftCase<false, true, true, ComplexFFT>>();
+        visit.template operator()<CfftCase<true, true, true, ComplexFFT>>();
 #endif
 #endif
     }

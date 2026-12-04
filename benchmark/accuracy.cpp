@@ -273,13 +273,14 @@ namespace zlbenchmark {
         }
     }
 
-    inline Errors check_roundtrip(int order, int repetitions, unsigned seed) {
+    template <typename RealFFT = RFFTClass, typename ComplexFFT = CFFTClass>
+    Errors check_roundtrip(int order, int repetitions, unsigned seed) {
         const size_t n = fft_size(order);
 #ifdef ZLB_REAL_FFT
-    RfftCase<false> test(order);
+    RfftCase<false, false, false, RealFFT> test(order);
     AlignedVector<F> recovered(n);
 #else
-    CfftCase<false> test(order);
+    CfftCase<false, false, false, ComplexFFT> test(order);
     AlignedVector<C> recovered(n);
 #endif
     Errors errors;
@@ -434,11 +435,18 @@ int main(int argc, char** argv) {
         }
         std::cout << std::setprecision(12);
         zlbenchmark::Reporter reporter(order, threshold);
-        zlbenchmark::for_each_case([&]<typename Case>() {
-            reporter.report("zldsp", Case::direction, Case::api,
-                            zlbenchmark::check_api<Case>(order, repetitions, seed));
-        });
-        reporter.report("zldsp", "roundtrip", "aos", zlbenchmark::check_roundtrip(order, repetitions, seed));
+        // Plans run every API case against the same baselines as the classes that own their scratch.
+        const auto check_library = [&]<typename RealFFT, typename ComplexFFT>(const char* library) {
+            zlbenchmark::for_each_case<RealFFT, ComplexFFT>([&]<typename Case>() {
+                reporter.report(library, Case::direction, Case::api,
+                                zlbenchmark::check_api<Case>(order, repetitions, seed));
+            });
+            reporter.report(library, "roundtrip", "aos",
+                            zlbenchmark::check_roundtrip<RealFFT, ComplexFFT>(order, repetitions, seed));
+        };
+        check_library.template operator()<RFFTClass, CFFTClass>("zldsp");
+        check_library.template operator()<zlbenchmark::PlanFFT<RFFTPlanClass>,
+                                          zlbenchmark::PlanFFT<CFFTPlanClass>>("zldsp_plan");
         return reporter.passed() ? 0 : 1;
 #endif
     }
