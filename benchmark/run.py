@@ -305,7 +305,7 @@ def parse_accuracy(output, kind, order, all_apis, threshold):
         raise ValueError("Accuracy executable returned no results")
     seen = set()
     libraries = {row.get("library") for row in rows}
-    if all_apis and libraries != {"zldsp"}:
+    if all_apis and libraries != {"zldsp", "zldsp_plan"}:
         raise ValueError("Unexpected library in API accuracy results")
     if not all_apis and libraries != {"fftw3_estimate", "kfr", "zldsp"}:
         raise ValueError("Library accuracy must contain only FFTW estimate, KFR and zldsp")

@@ -15,6 +15,8 @@ using C = std::complex<F>;
 #include "../zldsp_fft/zldsp_fft_rfft.hpp"
 using CFFTClass = zldsp::fft::CFFT<F>;
 using RFFTClass = zldsp::fft::RFFT<F>;
+using CFFTPlanClass = zldsp::fft::CFFTPlan<F>;
+using RFFTPlanClass = zldsp::fft::RFFTPlan<F>;
 // The public zldsp inverse RFFT is half the conventional unscaled inverse.
 inline constexpr F rfft_backward_scale = 2;
 #else
