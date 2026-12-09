@@ -103,30 +103,29 @@ namespace zlbenchmark {
         }
     };
 
-#if defined(ZLB_ALL_APIS) || defined(ENABLE_ZLDSP)
-    // A plan behind the CFFT/RFFT API, with a scratch of its own. The scratch is filled with NaN
-    // before every call, so a transform that reads scratch it has not written gives a non-finite result.
+#ifdef ZLB_ALL_APIS
+    // Adapt a plan to the accuracy cases, filling scratch with NaNs before each transform.
     template <typename Plan>
     class PlanFFT {
-        Plan plan_;
+        static_assert(Plan::kScratchAlignment <= HWY_ALIGNMENT);
+
+        const Plan plan_;
         hwy::AlignedFreeUniquePtr<F[]> scratch_;
 
     public:
         explicit PlanFFT(int order) : plan_(order),
             scratch_(hwy::AllocateAligned<F>(std::max<size_t>(1, plan_.get_scratch_size()))) {}
-        template <typename... Args>
-        void forward(Args... args) { plan_.forward(args..., scratch()); }
-        template <typename... Args>
-        void backward(Args... args) { plan_.backward(args..., scratch()); }
-        template <typename... Args>
-        void forward_sqr_mag(Args... args) { plan_.forward_sqr_mag(args..., scratch()); }
-        template <typename... Args>
-        void convolve(Args... args) { plan_.convolve(args..., scratch()); }
+        template <typename In, typename Out>
+        void forward(In* in, Out* out) { plan_.forward(in, out, scratch()); }
+        template <typename In, typename Out>
+        void backward(In* in, Out* out) { plan_.backward(in, out, scratch()); }
+        void convolve(const F* in, const C* kernel, F* out) { plan_.convolve(in, kernel, out, scratch()); }
 
     private:
         std::span<F> scratch() {
-            std::fill_n(scratch_.get(), plan_.get_scratch_size(), std::numeric_limits<F>::quiet_NaN());
-            return {scratch_.get(), plan_.get_scratch_size()};
+            const auto size = plan_.get_scratch_size();
+            std::fill_n(scratch_.get(), size, std::numeric_limits<F>::quiet_NaN());
+            return {scratch_.get(), size};
         }
     };
 #endif
@@ -237,11 +236,11 @@ namespace zlbenchmark {
         ComplexBuffer<soa> spectrum, work;
         AlignedVector<C> original, original_spectrum;
 
-        explicit ConvolveCase(int order) : fft(order), time(fft_size(order)), out(time.size()),
+        explicit ConvolveCase(int order, unsigned seed = 42) : fft(order), time(fft_size(order)), out(time.size()),
             real_spectrum(real_kernel ? time.size() / 2 + 1 : 0),
             spectrum(real_kernel ? 0 : time.size() / 2 + 1), work(Fused ? 0 : time.size() / 2 + 1) {
-            original = make_input(time.size(), true, false, 5, 42);
-            original_spectrum = make_input(time.size(), true, true, 5, 43);
+            original = make_input(time.size(), true, false, 5, seed);
+            original_spectrum = make_input(time.size(), true, true, 5, seed + 1);
             if constexpr (real_kernel) for (auto& h : original_spectrum) h.imag(0);
             reset();
         }
@@ -339,29 +338,29 @@ namespace zlbenchmark {
 
     // Accuracy and throughput share all public API cases. Throughput additionally
     // measures three separate forward/multiply/backward convolution baselines.
-    template <typename RealFFT = RFFTClass, typename ComplexFFT = CFFTClass, typename Visit>
+    template <typename Visit>
     void for_each_case(Visit visit) {
 #ifdef ZLB_REAL_FFT
-        visit.template operator()<RfftCase<false, false, false, RealFFT>>();
-        visit.template operator()<RfftCase<true, false, false, RealFFT>>();
+        visit.template operator()<RfftCase<false>>();
+        visit.template operator()<RfftCase<true>>();
 #ifdef ZLB_ALL_APIS
-        visit.template operator()<RfftCase<false, true, false, RealFFT>>();
-        visit.template operator()<RfftCase<true, true, false, RealFFT>>();
-        visit.template operator()<RfftCase<false, false, true, RealFFT>>();
-        visit.template operator()<ConvolveCase<ConvolveLayout::kComplexAoS, true, RealFFT>>();
-        visit.template operator()<ConvolveCase<ConvolveLayout::kComplexSoA, true, RealFFT>>();
-        visit.template operator()<ConvolveCase<ConvolveLayout::kReal, true, RealFFT>>();
+        visit.template operator()<RfftCase<false, true>>();
+        visit.template operator()<RfftCase<true, true>>();
+        visit.template operator()<RfftCase<false, false, true>>();
+        visit.template operator()<ConvolveCase<ConvolveLayout::kComplexAoS>>();
+        visit.template operator()<ConvolveCase<ConvolveLayout::kComplexSoA>>();
+        visit.template operator()<ConvolveCase<ConvolveLayout::kReal>>();
 #endif
 #else
-        visit.template operator()<CfftCase<false, false, false, ComplexFFT>>();
-        visit.template operator()<CfftCase<true, false, false, ComplexFFT>>();
+        visit.template operator()<CfftCase<false>>();
+        visit.template operator()<CfftCase<true>>();
 #ifdef ZLB_ALL_APIS
-        visit.template operator()<CfftCase<false, false, true, ComplexFFT>>();
-        visit.template operator()<CfftCase<true, false, true, ComplexFFT>>();
-        visit.template operator()<CfftCase<false, true, false, ComplexFFT>>();
-        visit.template operator()<CfftCase<true, true, false, ComplexFFT>>();
-        visit.template operator()<CfftCase<false, true, true, ComplexFFT>>();
-        visit.template operator()<CfftCase<true, true, true, ComplexFFT>>();
+        visit.template operator()<CfftCase<false, false, true>>();
+        visit.template operator()<CfftCase<true, false, true>>();
+        visit.template operator()<CfftCase<false, true, false>>();
+        visit.template operator()<CfftCase<true, true, false>>();
+        visit.template operator()<CfftCase<false, true, true>>();
+        visit.template operator()<CfftCase<true, true, true>>();
 #endif
 #endif
     }

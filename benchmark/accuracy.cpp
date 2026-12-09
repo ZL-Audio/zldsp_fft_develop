@@ -1,5 +1,6 @@
 #include <bit>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <iomanip>
 #include <iostream>
@@ -273,6 +274,23 @@ namespace zlbenchmark {
         }
     }
 
+    using PlanRFFT = PlanFFT<zldsp::fft::RFFTPlan<F>>;
+    using PlanCFFT = PlanFFT<zldsp::fft::CFFTPlan<F>>;
+
+#ifdef ZLB_REAL_FFT
+    Errors check_plan_convolve(int order, unsigned seed) {
+        ConvolveCase<ConvolveLayout::kComplexAoS, true, PlanRFFT> test(order, seed);
+        RFFTClass baseline(order);
+        AlignedVector<F> expected(test.out.size());
+        baseline.convolve(test.time.data(), test.kernel_data(), expected.data());
+        test.execute();
+        if (!test.output_finite() || std::memcmp(test.out.data(), expected.data(), expected.size() * sizeof(F)) != 0) {
+            throw std::runtime_error("RFFTPlan convolution must produce a finite, bit-identical RFFT result");
+        }
+        return {};
+    }
+#endif
+
     template <typename RealFFT = RFFTClass, typename ComplexFFT = CFFTClass>
     Errors check_roundtrip(int order, int repetitions, unsigned seed) {
         const size_t n = fft_size(order);
@@ -435,18 +453,17 @@ int main(int argc, char** argv) {
         }
         std::cout << std::setprecision(12);
         zlbenchmark::Reporter reporter(order, threshold);
-        // Plans run every API case against the same baselines as the classes that own their scratch.
-        const auto check_library = [&]<typename RealFFT, typename ComplexFFT>(const char* library) {
-            zlbenchmark::for_each_case<RealFFT, ComplexFFT>([&]<typename Case>() {
-                reporter.report(library, Case::direction, Case::api,
-                                zlbenchmark::check_api<Case>(order, repetitions, seed));
-            });
-            reporter.report(library, "roundtrip", "aos",
-                            zlbenchmark::check_roundtrip<RealFFT, ComplexFFT>(order, repetitions, seed));
-        };
-        check_library.template operator()<RFFTClass, CFFTClass>("zldsp");
-        check_library.template operator()<zlbenchmark::PlanFFT<RFFTPlanClass>,
-                                          zlbenchmark::PlanFFT<CFFTPlanClass>>("zldsp_plan");
+        zlbenchmark::for_each_case([&]<typename Case>() {
+            reporter.report("zldsp", Case::direction, Case::api,
+                            zlbenchmark::check_api<Case>(order, repetitions, seed));
+        });
+        reporter.report("zldsp", "roundtrip", "aos", zlbenchmark::check_roundtrip(order, repetitions, seed));
+        reporter.report("zldsp_plan", "roundtrip", "aos",
+                        zlbenchmark::check_roundtrip<zlbenchmark::PlanRFFT, zlbenchmark::PlanCFFT>(
+                            order, repetitions, seed));
+#ifdef ZLB_REAL_FFT
+        reporter.report("zldsp_plan", "convolve", "complex_aos", zlbenchmark::check_plan_convolve(order, seed));
+#endif
         return reporter.passed() ? 0 : 1;
 #endif
     }

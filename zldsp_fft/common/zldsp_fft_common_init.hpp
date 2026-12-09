@@ -95,12 +95,12 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
         size_t micro_order = 0;
         std::vector<StageType> micro_stages;
-        hwy::AlignedFreeUniquePtr<F[]> micro_w;
+        hwy::AlignedFreeUniquePtr<const F[]> micro_w;
         std::vector<size_t> micro_w_strides;
         size_t micro_stride = 0;
 
         size_t num_macro_stages = 0;
-        hwy::AlignedFreeUniquePtr<F[]> macro_w;
+        hwy::AlignedFreeUniquePtr<const F[]> macro_w;
         std::vector<MacroTwiddleStage> macro_stages;
         size_t macro_stride = 0;
 
@@ -391,12 +391,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      */
     template <typename F>
     inline void init_cfft_state(const size_t cfft_order, CFFTState<F>& state) {
+        hwy::AlignedFreeUniquePtr<F[]> micro_w;
         const auto [max_l1_order, hybrid_switch_order] = common::get_hybrid_order_thresholds<F>();
         if (cfft_order < hybrid_switch_order) {
             state.micro_order = cfft_order;
             state.num_macro_stages = 0;
             state.micro_stride = common::init_stockham_cfft_state(state.micro_order, state.micro_stages,
-                                                                  state.micro_w, state.micro_w_strides);
+                                                                  micro_w, state.micro_w_strides);
             state.scratch_size = 4 * state.micro_stride;
         } else {
             if ((cfft_order - max_l1_order) % 2 != 0) {
@@ -407,10 +408,12 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             state.num_macro_stages = (cfft_order - state.micro_order) / 2;
 
             state.micro_stride = common::init_stockham_cfft_state(state.micro_order, state.micro_stages,
-                                                                  state.micro_w, state.micro_w_strides);
+                                                                  micro_w, state.micro_w_strides);
 
+            hwy::AlignedFreeUniquePtr<F[]> macro_w;
             state.macro_stride = common::init_cooley_tukey_cfft_state(state.cfft_order, state.num_macro_stages,
-                                                                      state.macro_w, state.macro_stages);
+                                                                      macro_w, state.macro_stages);
+            state.macro_w = std::move(macro_w);
             state.num_micro_ffts = static_cast<size_t>(1) << (state.cfft_order - state.micro_order);
             const size_t micro_fft_size = static_cast<size_t>(1) << state.micro_order;
             const size_t transpose_tile_rows = std::min<size_t>(kHybridTransposeTileRows, state.num_micro_ffts);
@@ -434,6 +437,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             common::init_radix4_digit_reversal(state.num_micro_ffts, state.num_macro_stages,
                                                state.radix4_digit_reversal);
         }
+        state.micro_w = std::move(micro_w);
     }
 
     /**

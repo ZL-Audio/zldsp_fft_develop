@@ -12,6 +12,7 @@
 #include <limits>
 #include <span>
 #include <type_traits>
+#include <utility>
 
 #include <hwy/highway.h>
 
@@ -54,7 +55,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
 #endif
         common::CFFTState<F> state_;
         size_t rfft_size_;
-        hwy::AlignedFreeUniquePtr<F[]> rfft_w_;
+        hwy::AlignedFreeUniquePtr<const F[]> rfft_w_;
         ScratchSoA forward_cfft_output_;
         ScratchSoA backward_cfft_input_;
         size_t scratch_size_ = 0;
@@ -101,7 +102,9 @@ namespace zldsp::fft::HWY_NAMESPACE {
                 backward_cfft_input_ = forward_cfft_output_;
                 scratch_size_ = rfft_workspace + 2 * rfft_workspace_stride;
             }
-            common::generate_rfft_pre_post_w(state_.cfft_order, rfft_w_);
+            hwy::AlignedFreeUniquePtr<F[]> rfft_w;
+            common::generate_rfft_pre_post_w(state_.cfft_order, rfft_w);
+            rfft_w_ = std::move(rfft_w);
         }
 
         [[nodiscard]] size_t get_size() const noexcept {

@@ -30,6 +30,7 @@ METRICS = {
                           ("mad_percent", "MAD (%)", ".6g")),
 }
 DISPLAY_NAMES = {
+    "zldsp_plan": "zldsp plan",
     "fftw3": "FFTW measure", "fftw3_estimate": "FFTW estimate", "kfr": "KFR",
     "pffft": "PFFFT", "vdsp": "vDSP", "ipp": "IPP",
     "armpl": "ArmPL measure", "armpl_estimate": "ArmPL estimate",
@@ -154,9 +155,12 @@ def validate_args(parser, args):
 def print_tables(args, rows):
     """Compare one metric at a time, with libraries (or APIs) as columns."""
     column = "api" if args.apis else "library"
-    groups = {(row["direction"], None if args.apis else row["api"]) for row in rows}
-    for direction, api in sorted(groups, key=lambda group: (DIRECTIONS.index(group[0]), group[1] or "")):
-        group = [row for row in rows if row["direction"] == direction and (args.apis or row["api"] == api)]
+    scope_column = "library" if args.apis else "api"
+    groups = {}
+    for row in rows:
+        groups.setdefault((row["direction"], row[scope_column]), []).append(row)
+    for direction, scope_key in sorted(groups, key=lambda group: (DIRECTIONS.index(group[0]), group[1])):
+        group = groups[direction, scope_key]
         columns = list(dict.fromkeys(row[column] for row in group))
         if args.apis:
             columns.sort(key=lambda name: (name == "real_power", name))
@@ -164,7 +168,9 @@ def print_tables(args, rows):
         orders = range(args.n0, args.n1 + 1)
         if len(indexed) != len(group) or set(indexed) != {(order, name) for order in orders for name in columns}:
             raise ValueError("Comparison table has duplicate or missing results")
-        scope = "zldsp APIs" if args.apis else DISPLAY_NAMES.get(api, api)
+        scope = DISPLAY_NAMES.get(scope_key, scope_key)
+        if args.apis:
+            scope += " APIs"
         precision = "double" if args.double else "float"
         print(f"\n{args.kind.upper()} {precision} {direction} ({scope})")
         for metric, title, spec in METRICS[args.operation]:
@@ -323,7 +329,11 @@ def parse_accuracy(output, kind, order, all_apis, threshold):
             raise ValueError(f"Accuracy tolerance exceeded: {row}")
     cases = case_keys(kind, True) if all_apis else {("forward", "flint"), ("backward", "flint")}
     cases = cases | {("roundtrip", "aos")}
-    expected = {(library, direction, api) for library in libraries for direction, api in cases}
+    expected = {(library, direction, api) for library in libraries - {"zldsp_plan"} for direction, api in cases}
+    if all_apis:
+        expected.add(("zldsp_plan", "roundtrip", "aos"))
+        if kind == "rfft":
+            expected.add(("zldsp_plan", "convolve", "complex_aos"))
     if seen != expected:
         raise ValueError(f"Accuracy case coverage mismatch; missing={expected - seen}, extra={seen - expected}")
     return rows

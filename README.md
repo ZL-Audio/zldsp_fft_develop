@@ -138,7 +138,7 @@ std::span<float> scratch = ...;
 plan.forward(input, output, scratch);
 ```
 
-The scratch can live anywhere, including the stack. Its size depends on the SIMD target and on cache sizes read at run time, so always ask the plan for it. The plans take the same layouts as `CFFT` and `RFFT`, and produce bit-identical results. See [`static_dispatch_caller`](examples/static_dispatch_caller.cpp) for an example with one plan shared by several threads.
+The scratch can live anywhere, including the stack. Its size depends on the SIMD target and on cache sizes read at run time, so always ask the plan for it. The plans take the same layouts as `CFFT` and `RFFT`, and produce bit-identical results. See [`static_dispatch_caller.cpp`](https://github.com/ZL-Audio/zldsp_fft_develop/blob/main/examples/static_dispatch_caller.cpp) for examples of allocating aligned scratch and using both plans.
 
 ## License
 

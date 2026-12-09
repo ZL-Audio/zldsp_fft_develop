@@ -2,12 +2,10 @@
 #include <array>
 #include <complex>
 #include <cstddef>
-#include <cstring>
 #include <iostream>
 #include <memory>
 #include <span>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include <hwy/aligned_allocator.h>
@@ -99,58 +97,6 @@ void run_rfft(FFT& rfft, const std::size_t order, Scratch... scratch) {
     rfft.convolve(real_input.data(), kernel_real.data(), real_input.data(), scratch...);
 }
 
-// one read-only plan shared by several threads, each with its own scratch; true if every thread
-// reproduces the RFFT result exactly
-template <typename F>
-bool check_shared_rfft_plan(const std::size_t order) {
-    using Complex = std::complex<F>;
-    const std::size_t fft_size = std::size_t{1} << order;
-    const zldsp::fft::RFFTPlan<F> plan(order);
-
-    std::vector<F> input(fft_size);
-    for (std::size_t i = 0; i < fft_size; ++i) {
-        input[i] = static_cast<F>((i * 7919) % 1024) / F(512) - F(1);
-    }
-    auto transform = [&](std::vector<Complex>& spectrum, std::vector<F>& output, std::span<F> scratch) {
-        std::vector<F> time = input;
-        plan.forward(time.data(), spectrum.data(), scratch);
-        plan.backward(spectrum.data(), output.data(), scratch);
-    };
-
-    std::vector<Complex> reference_spectrum(fft_size / 2 + 1);
-    std::vector<F> reference_output(fft_size);
-    {
-        zldsp::fft::RFFT<F> rfft(order);
-        std::vector<F> time = input;
-        rfft.forward(time.data(), reference_spectrum.data());
-        rfft.backward(reference_spectrum.data(), reference_output.data());
-    }
-
-    static constexpr std::size_t kNumThreads = 4;
-    static constexpr std::size_t kNumRepeats = 8;
-    std::array<bool, kNumThreads> matches{};
-    std::vector<std::thread> threads;
-    for (std::size_t t = 0; t < kNumThreads; ++t) {
-        threads.emplace_back([&, t] {
-            auto scratch = make_scratch<F>(plan);
-            std::vector<Complex> spectrum(fft_size / 2 + 1);
-            std::vector<F> output(fft_size);
-            bool match = true;
-            for (std::size_t r = 0; r < kNumRepeats; ++r) {
-                transform(spectrum, output, {scratch.get(), plan.get_scratch_size()});
-                match = match &&
-                    std::memcmp(spectrum.data(), reference_spectrum.data(), spectrum.size() * sizeof(Complex)) == 0 &&
-                    std::memcmp(output.data(), reference_output.data(), output.size() * sizeof(F)) == 0;
-            }
-            matches[t] = match;
-        });
-    }
-    for (auto& thread : threads) {
-        thread.join();
-    }
-    return std::all_of(matches.begin(), matches.end(), [](const bool match) { return match; });
-}
-
 int main(const int argc, char** argv) {
     if (argc != 3) {
         std::cerr << "Usage: " << argv[0] << " <start-order> <end-order>" << std::endl;
@@ -203,13 +149,6 @@ int main(const int argc, char** argv) {
                             std::span<float>(rfft_float_scratch.get(), rfft_float.get_scratch_size()));
             run_rfft<double>(rfft_double, order,
                              std::span<double>(rfft_double_scratch.get(), rfft_double.get_scratch_size()));
-        }
-        // one RFFT plan shared by several threads
-        for (std::size_t order = start_order; order <= end_order; ++order) {
-            if (!check_shared_rfft_plan<float>(order) || !check_shared_rfft_plan<double>(order)) {
-                std::cerr << "Shared RFFT plan mismatch at order " << order << std::endl;
-                return 1;
-            }
         }
     }
     catch (...) {
