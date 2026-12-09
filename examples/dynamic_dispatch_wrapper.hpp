@@ -49,8 +49,10 @@ namespace zldsp_fft_example {
         virtual void convolve(const F* input, const F* spectrum, F* output) noexcept = 0;
     };
 
+    // When get_scratch_size() is nonzero, pass at least that many elements aligned to
+    // get_scratch_alignment() bytes. Scratch must be disjoint from input and output,
+    // including for in-place transforms. An empty span is valid when the size is zero.
     // Each concurrent transform needs its own scratch and writable buffers.
-    // Pass at least get_scratch_size() elements aligned to get_scratch_alignment() bytes.
     template <typename F>
     class CFFTPlan {
     public:
@@ -71,6 +73,7 @@ namespace zldsp_fft_example {
     };
 
     // The same scratch and buffer requirements apply to real transforms.
+    // Scratch must also be disjoint from the convolution spectrum.
     template <typename F>
     class RFFTPlan {
     public:

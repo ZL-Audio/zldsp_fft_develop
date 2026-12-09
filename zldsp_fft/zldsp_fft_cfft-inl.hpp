@@ -8,7 +8,6 @@
 #include <array>
 #include <complex>
 #include <cstddef>
-#include <cstdint>
 #include <span>
 #include <type_traits>
 
@@ -21,8 +20,12 @@ HWY_BEFORE_NAMESPACE();
 
 namespace zldsp::fft::HWY_NAMESPACE {
     /**
-     * read-only CFFT plan: every method is const and can run on any number of threads at once,
-     * each transform writing only to its in/out buffers and the scratch it is given
+     * Read-only CFFT plan. Concurrent transforms need separate scratch and writable buffers.
+     *
+     * When get_scratch_size() is nonzero, pass at least that many F elements aligned to
+     * kScratchAlignment bytes. The scratch span must be disjoint from input and output,
+     * including for in-place transforms. When the size is zero, an empty span is valid
+     * even if its data pointer is unaligned. Debug builds check scratch size and alignment.
      */
     template <typename F>
     class CFFTPlan {
@@ -42,7 +45,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
 
     public:
         /**
-         * byte alignment the scratch passed to a transform must have
+         * required alignment in bytes when the plan uses scratch
          */
         static constexpr size_t kScratchAlignment = common::kScratchAlignment;
 
@@ -72,7 +75,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * perform forward CFFT from AoS input to AoS output
          * @param in_buffer
          * @param out_buffer
-         * @param scratch at least get_scratch_size() elements, aligned to kScratchAlignment bytes
+         * @param scratch caller-provided workspace as documented on CFFTPlan
          */
         void forward(Complex* in_buffer, Complex* out_buffer, std::span<F> scratch) const noexcept {
             execute<true>(common::make_aos(in_buffer), common::make_aos(out_buffer), scratch);
@@ -82,7 +85,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * perform backward CFFT from AoS input to AoS output
          * @param in_buffer
          * @param out_buffer
-         * @param scratch at least get_scratch_size() elements, aligned to kScratchAlignment bytes
+         * @param scratch caller-provided workspace as documented on CFFTPlan
          */
         void backward(Complex* in_buffer, Complex* out_buffer, std::span<F> scratch) const noexcept {
             execute<false>(common::make_aos(in_buffer), common::make_aos(out_buffer), scratch);
@@ -92,7 +95,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * perform forward CFFT from AoS input to SoA output
          * @param in_buffer
          * @param out_buffer
-         * @param scratch at least get_scratch_size() elements, aligned to kScratchAlignment bytes
+         * @param scratch caller-provided workspace as documented on CFFTPlan
          */
         void forward(Complex* in_buffer, std::array<F*, 2> out_buffer, std::span<F> scratch) const noexcept {
             execute<true>(common::make_aos(in_buffer), common::make_soa(out_buffer), scratch);
@@ -102,7 +105,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * perform backward CFFT from AoS input to SoA output
          * @param in_buffer
          * @param out_buffer
-         * @param scratch at least get_scratch_size() elements, aligned to kScratchAlignment bytes
+         * @param scratch caller-provided workspace as documented on CFFTPlan
          */
         void backward(Complex* in_buffer, std::array<F*, 2> out_buffer, std::span<F> scratch) const noexcept {
             execute<false>(common::make_aos(in_buffer), common::make_soa(out_buffer), scratch);
@@ -112,7 +115,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * perform forward CFFT from SoA input to AoS output
          * @param in_buffer
          * @param out_buffer
-         * @param scratch at least get_scratch_size() elements, aligned to kScratchAlignment bytes
+         * @param scratch caller-provided workspace as documented on CFFTPlan
          */
         void forward(std::array<F*, 2> in_buffer, Complex* out_buffer, std::span<F> scratch) const noexcept {
             execute<true>(common::make_soa(in_buffer), common::make_aos(out_buffer), scratch);
@@ -122,7 +125,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * perform backward CFFT from SoA input to AoS output
          * @param in_buffer
          * @param out_buffer
-         * @param scratch at least get_scratch_size() elements, aligned to kScratchAlignment bytes
+         * @param scratch caller-provided workspace as documented on CFFTPlan
          */
         void backward(std::array<F*, 2> in_buffer, Complex* out_buffer, std::span<F> scratch) const noexcept {
             execute<false>(common::make_soa(in_buffer), common::make_aos(out_buffer), scratch);
@@ -132,7 +135,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * perform forward CFFT from SoA input to SoA output
          * @param in_buffer
          * @param out_buffer
-         * @param scratch at least get_scratch_size() elements, aligned to kScratchAlignment bytes
+         * @param scratch caller-provided workspace as documented on CFFTPlan
          */
         void forward(std::array<F*, 2> in_buffer, std::array<F*, 2> out_buffer, std::span<F> scratch) const noexcept {
             execute<true>(common::make_soa(in_buffer), common::make_soa(out_buffer), scratch);
@@ -142,7 +145,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * perform backward CFFT from SoA input to SoA output
          * @param in_buffer
          * @param out_buffer
-         * @param scratch at least get_scratch_size() elements, aligned to kScratchAlignment bytes
+         * @param scratch caller-provided workspace as documented on CFFTPlan
          */
         void backward(std::array<F*, 2> in_buffer, std::array<F*, 2> out_buffer, std::span<F> scratch) const noexcept {
             execute<false>(common::make_soa(in_buffer), common::make_soa(out_buffer), scratch);
@@ -161,7 +164,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
         template <bool is_forward, typename InPtr, typename OutPtr>
         void execute(InPtr in, OutPtr out, std::span<F> scratch) const noexcept {
             HWY_DASSERT(scratch.size() >= state_.scratch_size);
-            HWY_DASSERT(reinterpret_cast<std::uintptr_t>(scratch.data()) % kScratchAlignment == 0);
+            HWY_DASSERT(state_.scratch_size == 0 || hwy::IsAligned(scratch.data(), kScratchAlignment));
             common::execute_cfft<is_forward>(state_, in, out, scratch.data());
         }
     };

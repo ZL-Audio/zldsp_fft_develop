@@ -23,8 +23,11 @@ HWY_BEFORE_NAMESPACE();
 
 namespace zldsp::fft::HWY_NAMESPACE {
     /**
-     * read-only RFFT plan: every method is const and can run on any number of threads at once,
-     * each transform writing only to its in/out buffers and the scratch it is given
+     * RFFT plan with const transform methods. Concurrent transforms need separate scratch and writable buffers.
+     *
+     * Pass at least get_scratch_size() F elements aligned to kScratchAlignment bytes.
+     * The scratch span must be disjoint from input, output, and the convolution spectrum,
+     * including for in-place transforms. Debug builds check scratch size and alignment.
      */
     template <typename F>
     class RFFTPlan {
@@ -215,7 +218,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          */
         [[nodiscard]] F* check_scratch(const std::span<F> scratch) const noexcept {
             HWY_DASSERT(scratch.size() >= scratch_size_);
-            HWY_DASSERT(reinterpret_cast<std::uintptr_t>(scratch.data()) % kScratchAlignment == 0);
+            HWY_DASSERT(hwy::IsAligned(scratch.data(), kScratchAlignment));
             return scratch.data();
         }
 

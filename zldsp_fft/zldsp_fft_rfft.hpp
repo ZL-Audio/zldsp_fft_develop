@@ -8,9 +8,8 @@
 
 namespace zldsp::fft {
     /**
-     * read-only RFFT plan: every method is const and can run on any number of threads at once,
-     * each transform writing only to its in/out buffers and the scratch it is given;
-     * RFFT is the same plan with its own scratch, for the scratch-free API
+     * Static-dispatch RFFT plan with caller-provided scratch disjoint from input, output, and spectrum.
+     * Concurrent transforms need separate scratch and writable buffers. RFFT owns its scratch.
      */
     template <typename F>
     using RFFTPlan = HWY_STATIC_NAMESPACE::RFFTPlan<F>;

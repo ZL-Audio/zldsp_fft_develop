@@ -34,7 +34,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     template <size_t n, size_t width, bool is_forward, typename F, typename OutPtr>
-    HWY_INLINE void execute_stockham_fixed_tail(F* HWY_RESTRICT current_in, F* HWY_RESTRICT current_out, OutPtr out,
+    HWY_INLINE void execute_stockham_fixed_tail(F* current_in, F* current_out, OutPtr out,
                                                 const F* HWY_RESTRICT w) noexcept {
         static_assert(width <= n / 4);
         if constexpr (width == n / 4) {
@@ -47,14 +47,14 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     template <size_t order, bool is_forward, typename F, typename InPtr, typename OutPtr>
-    HWY_INLINE void execute_stockham_cfft_fixed(InPtr in, OutPtr out, F* HWY_RESTRICT workspace,
+    HWY_INLINE void execute_stockham_cfft_fixed(InPtr in, OutPtr out, F* workspace,
                                                 const F* HWY_RESTRICT w) noexcept {
         static_assert(order >= 6);
         static constexpr size_t n = static_cast<size_t>(1) << order;
         static constexpr size_t stride = get_cfft_stride<F>(n);
 
-        F* HWY_RESTRICT buffer0 = workspace;
-        F* HWY_RESTRICT buffer1 = workspace + 2 * stride;
+        F* const buffer0 = workspace;
+        F* const buffer1 = workspace + 2 * stride;
 
         if constexpr ((order & 1) == 0) {
             common::radix4_first_pass_fused_aosoa<is_forward>(in, buffer1, n);
@@ -93,8 +93,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     HWY_INLINE void execute_stockham_micro_generic(const CFFTState<F>& state, F* HWY_RESTRICT macro_leaf,
                                                    SoAPtr<F> out, F* HWY_RESTRICT micro_workspace) noexcept {
         const size_t micro_fft_size = static_cast<size_t>(1) << state.micro_order;
-        F* HWY_RESTRICT current_in = macro_leaf;
-        F* HWY_RESTRICT current_out = micro_workspace;
+        F* current_in = macro_leaf;
+        F* current_out = micro_workspace;
 
         if (state.micro_stages[0] == StageType::kRadix4FirstPass) {
             common::radix4_first_pass_aosoa(current_in, current_out, micro_fft_size);
@@ -126,7 +126,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * execute Stockham CFFT
+     * execute Stockham CFFT. RFFT can reuse a workspace half as input or output across passes.
      * @tparam is_forward
      * @tparam F
      * @tparam InPtr
@@ -141,7 +141,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * @param w_strides
      */
     template <bool is_forward, typename F, typename InPtr, typename OutPtr>
-    HWY_INLINE void execute_stockham_cfft(InPtr in, OutPtr out, F* HWY_RESTRICT workspace,
+    HWY_INLINE void execute_stockham_cfft(InPtr in, OutPtr out, F* workspace,
                                           const size_t cfft_order, const size_t stride,
                                           const std::vector<StageType>& stages, const F* HWY_RESTRICT w,
                                           const std::vector<size_t>& w_strides) noexcept {
@@ -202,8 +202,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             break;
         }
 
-        F* HWY_RESTRICT in_aosoa = workspace;
-        F* HWY_RESTRICT out_aosoa = workspace + 2 * stride;
+        F* in_aosoa = workspace;
+        F* out_aosoa = workspace + 2 * stride;
         const F* HWY_RESTRICT stage_w = w;
 
         if (stages[0] == StageType::kRadix4FirstPass) {
@@ -551,7 +551,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * @param scratch aligned scratch of state.scratch_size elements
      */
     template <bool is_forward, typename F, typename InPtr, typename OutPtr>
-    HWY_INLINE void execute_cfft(const CFFTState<F>& state, InPtr in, OutPtr out, F* HWY_RESTRICT scratch) noexcept {
+    HWY_INLINE void execute_cfft(const CFFTState<F>& state, InPtr in, OutPtr out, F* scratch) noexcept {
         // small FFT, dispatch to pure Stockham CFFT
         if (state.num_macro_stages == 0) {
             execute_stockham_cfft<is_forward, F, InPtr, OutPtr>(in, out, scratch,
