@@ -8,11 +8,6 @@
 #include "zldsp_fft_cfft-inl.hpp"
 #include "zldsp_fft_rfft-inl.hpp"
 
-#ifdef ZLDSP_FFT_BACKEND_ONLY
-static_assert(HWY_TARGETS == ZLDSP_FFT_BACKEND_ONLY,
-              "Compile this backend with HWY_COMPILE_ONLY_STATIC and matching ISA flags");
-#endif
-
 HWY_BEFORE_NAMESPACE();
 
 namespace zldsp_fft_example::HWY_NAMESPACE {
@@ -259,7 +254,7 @@ namespace zldsp_fft_example::HWY_NAMESPACE {
 
 HWY_AFTER_NAMESPACE();
 
-#if HWY_ONCE && !defined(ZLDSP_FFT_BACKEND_ONLY)
+#if HWY_ONCE
 
 namespace zldsp_fft_example {
     HWY_EXPORT(prepare_cfft_float_impl);
