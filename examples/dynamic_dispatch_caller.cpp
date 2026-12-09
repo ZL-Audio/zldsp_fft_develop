@@ -3,10 +3,11 @@
 #include <cstddef>
 #include <iostream>
 #include <memory>
-#include <new>
 #include <span>
 #include <string>
 #include <vector>
+
+#include <hwy/aligned_allocator.h>
 
 #include "dynamic_dispatch_wrapper.hpp"
 
@@ -84,30 +85,16 @@ void run_rfft(FFT& rfft, const std::size_t order, Scratch... scratch) {
     rfft.convolve(real_input.data(), kernel_real.data(), real_input.data(), scratch...);
 }
 
-template <typename F, typename Plan>
-auto make_scratch(const Plan& plan) {
-    const auto size = plan.get_scratch_size();
-    const auto alignment = std::align_val_t{plan.get_scratch_alignment()};
-    auto deleter = [alignment](F* buffer) {
-        ::operator delete[](buffer, alignment);
-    };
-    F* buffer = nullptr;
-    if (size != 0) {
-        buffer = static_cast<F*>(::operator new[](size * sizeof(F), alignment));
-    }
-    return std::unique_ptr<F[], decltype(deleter)>(buffer, deleter);
-}
-
 template <typename F>
 void run_plans(const std::size_t order) {
     const auto cfft = zldsp_fft_example::prepare_cfft_plan<F>(order);
     const auto rfft = zldsp_fft_example::prepare_rfft_plan<F>(order);
 
     // Each worker allocates its own scratch and can reuse it across sequential transforms.
-    auto cfft_scratch = make_scratch<F>(*cfft);
-    auto rfft_scratch = make_scratch<F>(*rfft);
-    run_cfft<F>(*cfft, order, std::span<F>{cfft_scratch.get(), cfft->get_scratch_size()});
-    run_rfft<F>(*rfft, order, std::span<F>{rfft_scratch.get(), rfft->get_scratch_size()});
+    hwy::AlignedVector<F> cfft_scratch(cfft->get_scratch_size());
+    hwy::AlignedVector<F> rfft_scratch(rfft->get_scratch_size());
+    run_cfft<F>(*cfft, order, std::span<F>(cfft_scratch));
+    run_rfft<F>(*rfft, order, std::span<F>(rfft_scratch));
 }
 
 int main(const int argc, char** argv) {

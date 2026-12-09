@@ -1,4 +1,3 @@
-#include <algorithm>
 #include <array>
 #include <complex>
 #include <cstddef>
@@ -12,14 +11,6 @@
 
 #include "zldsp_fft_cfft.hpp"
 #include "zldsp_fft_rfft.hpp"
-
-// scratch for one plan transform at a time: get_scratch_size() elements, aligned to kScratchAlignment bytes
-template <typename F, typename Plan>
-hwy::AlignedFreeUniquePtr<F[]> make_scratch(const Plan& plan) {
-    static_assert(Plan::kScratchAlignment <= HWY_ALIGNMENT);
-    // Highway does not allocate zero elements
-    return hwy::AllocateAligned<F>(std::max<std::size_t>(1, plan.get_scratch_size()));
-}
 
 // runs every API of a CFFT, or of a CFFTPlan when given its scratch
 template <typename F, typename FFT, typename... Scratch>
@@ -137,18 +128,14 @@ int main(const int argc, char** argv) {
             const zldsp::fft::CFFTPlan<double> cfft_double(order);
             const zldsp::fft::RFFTPlan<float> rfft_float(order);
             const zldsp::fft::RFFTPlan<double> rfft_double(order);
-            auto cfft_float_scratch = make_scratch<float>(cfft_float);
-            auto cfft_double_scratch = make_scratch<double>(cfft_double);
-            auto rfft_float_scratch = make_scratch<float>(rfft_float);
-            auto rfft_double_scratch = make_scratch<double>(rfft_double);
-            run_cfft<float>(cfft_float, order,
-                            std::span<float>(cfft_float_scratch.get(), cfft_float.get_scratch_size()));
-            run_cfft<double>(cfft_double, order,
-                             std::span<double>(cfft_double_scratch.get(), cfft_double.get_scratch_size()));
-            run_rfft<float>(rfft_float, order,
-                            std::span<float>(rfft_float_scratch.get(), rfft_float.get_scratch_size()));
-            run_rfft<double>(rfft_double, order,
-                             std::span<double>(rfft_double_scratch.get(), rfft_double.get_scratch_size()));
+            hwy::AlignedVector<float> cfft_float_scratch(cfft_float.get_scratch_size());
+            hwy::AlignedVector<double> cfft_double_scratch(cfft_double.get_scratch_size());
+            hwy::AlignedVector<float> rfft_float_scratch(rfft_float.get_scratch_size());
+            hwy::AlignedVector<double> rfft_double_scratch(rfft_double.get_scratch_size());
+            run_cfft<float>(cfft_float, order, std::span<float>(cfft_float_scratch));
+            run_cfft<double>(cfft_double, order, std::span<double>(cfft_double_scratch));
+            run_rfft<float>(rfft_float, order, std::span<float>(rfft_float_scratch));
+            run_rfft<double>(rfft_double, order, std::span<double>(rfft_double_scratch));
         }
     }
     catch (...) {

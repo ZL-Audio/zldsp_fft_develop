@@ -117,35 +117,33 @@ See [`dynamic_dispatch_wrapper.hpp`](https://github.com/ZL-Audio/zldsp_fft_devel
 `CFFT` and `RFFT` own their scratch, so one instance transforms on one thread at a time. `CFFTPlan` and `RFFTPlan` share twiddles and stage tables through `const` transform methods. Each concurrent transform needs separate scratch and writable buffers.
 
 ```cpp
+#include <hwy/aligned_allocator.h>
+
 const zldsp::fft::RFFTPlan<float> plan(order);
-// plan.get_scratch_size() elements, aligned to RFFTPlan<float>::kScratchAlignment bytes
-std::span<float> scratch = ...;
+hwy::AlignedVector<float> scratch(plan.get_scratch_size());
 plan.forward(input, output, scratch);
 ```
 
-`get_scratch_size()` returns the minimum number of `F` elements and can depend on the SIMD target and runtime cache sizes. For a nonzero size, align the span to the plan's required byte alignment. The caller must keep the entire scratch span disjoint from input, output, and any convolution spectrum. Those ranges can be separate slices of one allocation. In-place transforms can share input and output under the same scratch rule. Pass an empty span when the plan needs zero scratch. Debug builds check scratch size and alignment.
+`hwy::AlignedVector<F>` provides the required alignment. `get_scratch_size()` returns the minimum
+number of `F` elements and can depend on the SIMD target and runtime cache sizes. For other storage,
+use `Plan::kScratchAlignment` when the size is nonzero. The caller must keep the entire scratch span
+disjoint from input, output, and any convolution spectrum. Those ranges can be separate slices of one
+allocation. In-place transforms can share input and output under the same scratch rule. Pass an empty
+span when the plan needs zero scratch. Debug builds check scratch size and alignment.
 
 Scratch can live on the stack when the storage meets the plan's requirements. The plans support the same layouts as `CFFT` and `RFFT` and produce bit-identical results. See [`static_dispatch_caller.cpp`](https://github.com/ZL-Audio/zldsp_fft_develop/blob/main/examples/static_dispatch_caller.cpp) for aligned scratch allocation with both plans.
 
 For caller-owned dynamic dispatch, use `zldsp_fft_example::prepare_cfft_plan<F>(order)` or
 `zldsp_fft_example::prepare_rfft_plan<F>(order)` from `dynamic_dispatch_wrapper.hpp`. Each factory
 selects the SIMD backend when it creates the const plan. The dynamic interface reports the required
-byte alignment through `get_scratch_alignment()`. The allocation below uses `<memory>` and `<new>`.
+byte alignment through `get_scratch_alignment()`.
 
 ```cpp
 const auto plan = zldsp_fft_example::prepare_cfft_plan<float>(order);
 
 // Allocate once per worker and reuse for sequential transforms.
-const auto size = plan->get_scratch_size();
-const auto alignment = std::align_val_t{plan->get_scratch_alignment()};
-auto deleter = [alignment](float* buffer) {
-    ::operator delete[](buffer, alignment);
-};
-std::unique_ptr<float[], decltype(deleter)> storage{nullptr, deleter};
-if (size != 0) {
-    storage.reset(static_cast<float*>(::operator new[](size * sizeof(float), alignment)));
-}
-plan->forward(input, output, {storage.get(), size});
+hwy::AlignedVector<float> scratch(plan->get_scratch_size());
+plan->forward(input, output, scratch);
 ```
 
 For a per-worker slab, align the base and pad each worker's byte stride to the same alignment. With
