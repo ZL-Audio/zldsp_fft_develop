@@ -11,6 +11,10 @@ namespace zldsp_fft_example {
         CFFT<double>* prepare_cfft_double_impl(std::size_t order); \
         RFFT<float>* prepare_rfft_float_impl(std::size_t order); \
         RFFT<double>* prepare_rfft_double_impl(std::size_t order); \
+        const CFFTPlan<float>* prepare_cfft_plan_float_impl(std::size_t order); \
+        const CFFTPlan<double>* prepare_cfft_plan_double_impl(std::size_t order); \
+        const RFFTPlan<float>* prepare_rfft_plan_float_impl(std::size_t order); \
+        const RFFTPlan<double>* prepare_rfft_plan_double_impl(std::size_t order); \
     }
     ZLDSP_FFT_SEPARATE_TARGETS
 #undef ZLDSP_FFT_BACKEND
@@ -22,12 +26,18 @@ namespace zldsp_fft_example {
             CFFT<double>* (*cfft_double)(std::size_t);
             RFFT<float>* (*rfft_float)(std::size_t);
             RFFT<double>* (*rfft_double)(std::size_t);
+            const CFFTPlan<float>* (*cfft_plan_float)(std::size_t);
+            const CFFTPlan<double>* (*cfft_plan_double)(std::size_t);
+            const RFFTPlan<float>* (*rfft_plan_float)(std::size_t);
+            const RFFTPlan<double>* (*rfft_plan_double)(std::size_t);
         };
 
         constexpr Backend backends[] = {
 #define ZLDSP_FFT_BACKEND(isa) \
             {HWY_##isa, N_##isa::prepare_cfft_float_impl, N_##isa::prepare_cfft_double_impl, \
-                        N_##isa::prepare_rfft_float_impl, N_##isa::prepare_rfft_double_impl},
+                        N_##isa::prepare_rfft_float_impl, N_##isa::prepare_rfft_double_impl, \
+                        N_##isa::prepare_cfft_plan_float_impl, N_##isa::prepare_cfft_plan_double_impl, \
+                        N_##isa::prepare_rfft_plan_float_impl, N_##isa::prepare_rfft_plan_double_impl},
             ZLDSP_FFT_SEPARATE_TARGETS
 #undef ZLDSP_FFT_BACKEND
         };
@@ -62,6 +72,22 @@ namespace zldsp_fft_example {
 
         std::unique_ptr<RFFT<double>> prepare_rfft_double(const std::size_t order) {
             return std::unique_ptr<RFFT<double>>(select_backend().rfft_double(order));
+        }
+
+        std::unique_ptr<const CFFTPlan<float>> prepare_cfft_plan_float(const std::size_t order) {
+            return std::unique_ptr<const CFFTPlan<float>>(select_backend().cfft_plan_float(order));
+        }
+
+        std::unique_ptr<const CFFTPlan<double>> prepare_cfft_plan_double(const std::size_t order) {
+            return std::unique_ptr<const CFFTPlan<double>>(select_backend().cfft_plan_double(order));
+        }
+
+        std::unique_ptr<const RFFTPlan<float>> prepare_rfft_plan_float(const std::size_t order) {
+            return std::unique_ptr<const RFFTPlan<float>>(select_backend().rfft_plan_float(order));
+        }
+
+        std::unique_ptr<const RFFTPlan<double>> prepare_rfft_plan_double(const std::size_t order) {
+            return std::unique_ptr<const RFFTPlan<double>>(select_backend().rfft_plan_double(order));
         }
     }
 }

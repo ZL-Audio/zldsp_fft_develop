@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <type_traits>
 
 namespace zldsp_fft_example {
@@ -48,11 +49,58 @@ namespace zldsp_fft_example {
         virtual void convolve(const F* input, const F* spectrum, F* output) noexcept = 0;
     };
 
+    // Each concurrent transform needs its own scratch and writable buffers.
+    // Pass at least get_scratch_size() elements aligned to get_scratch_alignment() bytes.
+    template <typename F>
+    class CFFTPlan {
+    public:
+        virtual ~CFFTPlan() = default;
+
+        [[nodiscard]] virtual int64_t target() const noexcept = 0;
+        [[nodiscard]] virtual std::size_t get_scratch_size() const noexcept = 0;
+        [[nodiscard]] virtual std::size_t get_scratch_alignment() const noexcept = 0;
+
+        virtual void forward(Complex<F>* input, Complex<F>* output, std::span<F> scratch) const noexcept = 0;
+        virtual void forward(Complex<F>* input, SoA<F> output, std::span<F> scratch) const noexcept = 0;
+        virtual void forward(SoA<F> input, Complex<F>* output, std::span<F> scratch) const noexcept = 0;
+        virtual void forward(SoA<F> input, SoA<F> output, std::span<F> scratch) const noexcept = 0;
+        virtual void backward(Complex<F>* input, Complex<F>* output, std::span<F> scratch) const noexcept = 0;
+        virtual void backward(Complex<F>* input, SoA<F> output, std::span<F> scratch) const noexcept = 0;
+        virtual void backward(SoA<F> input, Complex<F>* output, std::span<F> scratch) const noexcept = 0;
+        virtual void backward(SoA<F> input, SoA<F> output, std::span<F> scratch) const noexcept = 0;
+    };
+
+    // The same scratch and buffer requirements apply to real transforms.
+    template <typename F>
+    class RFFTPlan {
+    public:
+        virtual ~RFFTPlan() = default;
+
+        [[nodiscard]] virtual int64_t target() const noexcept = 0;
+        [[nodiscard]] virtual std::size_t get_scratch_size() const noexcept = 0;
+        [[nodiscard]] virtual std::size_t get_scratch_alignment() const noexcept = 0;
+
+        virtual void forward(F* input, Complex<F>* output, std::span<F> scratch) const noexcept = 0;
+        virtual void forward(F* input, SoA<F> output, std::span<F> scratch) const noexcept = 0;
+        virtual void backward(Complex<F>* input, F* output, std::span<F> scratch) const noexcept = 0;
+        virtual void backward(SoA<F> input, F* output, std::span<F> scratch) const noexcept = 0;
+        virtual void forward_sqr_mag(F* input, F* output, std::span<F> scratch) const noexcept = 0;
+        virtual void convolve(const F* input, const Complex<F>* spectrum, F* output,
+                              std::span<F> scratch) const noexcept = 0;
+        virtual void convolve(const F* input, std::array<const F*, 2> spectrum, F* output,
+                              std::span<F> scratch) const noexcept = 0;
+        virtual void convolve(const F* input, const F* spectrum, F* output, std::span<F> scratch) const noexcept = 0;
+    };
+
     namespace detail {
         std::unique_ptr<CFFT<float>> prepare_cfft_float(std::size_t order);
         std::unique_ptr<CFFT<double>> prepare_cfft_double(std::size_t order);
         std::unique_ptr<RFFT<float>> prepare_rfft_float(std::size_t order);
         std::unique_ptr<RFFT<double>> prepare_rfft_double(std::size_t order);
+        std::unique_ptr<const CFFTPlan<float>> prepare_cfft_plan_float(std::size_t order);
+        std::unique_ptr<const CFFTPlan<double>> prepare_cfft_plan_double(std::size_t order);
+        std::unique_ptr<const RFFTPlan<float>> prepare_rfft_plan_float(std::size_t order);
+        std::unique_ptr<const RFFTPlan<double>> prepare_rfft_plan_double(std::size_t order);
     }
 
     template <typename F>
@@ -75,6 +123,32 @@ namespace zldsp_fft_example {
         }
         else if constexpr (std::is_same_v<F, double>) {
             return detail::prepare_rfft_double(order);
+        }
+        else {
+            static_assert(std::is_same_v<F, float> || std::is_same_v<F, double>);
+        }
+    }
+
+    template <typename F>
+    std::unique_ptr<const CFFTPlan<F>> prepare_cfft_plan(const std::size_t order) {
+        if constexpr (std::is_same_v<F, float>) {
+            return detail::prepare_cfft_plan_float(order);
+        }
+        else if constexpr (std::is_same_v<F, double>) {
+            return detail::prepare_cfft_plan_double(order);
+        }
+        else {
+            static_assert(std::is_same_v<F, float> || std::is_same_v<F, double>);
+        }
+    }
+
+    template <typename F>
+    std::unique_ptr<const RFFTPlan<F>> prepare_rfft_plan(const std::size_t order) {
+        if constexpr (std::is_same_v<F, float>) {
+            return detail::prepare_rfft_plan_float(order);
+        }
+        else if constexpr (std::is_same_v<F, double>) {
+            return detail::prepare_rfft_plan_double(order);
         }
         else {
             static_assert(std::is_same_v<F, float> || std::is_same_v<F, double>);

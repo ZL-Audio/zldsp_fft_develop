@@ -140,6 +140,31 @@ plan.forward(input, output, scratch);
 
 The scratch can live anywhere, including the stack. Its size depends on the SIMD target and on cache sizes read at run time, so always ask the plan for it. The plans take the same layouts as `CFFT` and `RFFT`, and produce bit-identical results. See [`static_dispatch_caller.cpp`](https://github.com/ZL-Audio/zldsp_fft_develop/blob/main/examples/static_dispatch_caller.cpp) for examples of allocating aligned scratch and using both plans.
 
+For either runtime dispatch mode, use `zldsp_fft_example::prepare_cfft_plan<F>(order)` or
+`zldsp_fft_example::prepare_rfft_plan<F>(order)` from `dynamic_dispatch_wrapper.hpp`. Each factory
+selects the SIMD backend when it creates the const plan. `get_scratch_size()` returns the number of
+`F` elements and `get_scratch_alignment()` returns the required alignment in bytes. Pass an empty
+span when the size is zero. Each concurrent transform needs its own scratch and writable buffers.
+The allocation below uses `<memory>` and `<new>`.
+
+```cpp
+const auto plan = zldsp_fft_example::prepare_cfft_plan<float>(order);
+
+// Allocate once per worker and reuse for sequential transforms.
+const auto size = plan->get_scratch_size();
+const auto alignment = std::align_val_t{plan->get_scratch_alignment()};
+auto deleter = [alignment](float* buffer) {
+    ::operator delete[](buffer, alignment);
+};
+std::unique_ptr<float[], decltype(deleter)> storage{nullptr, deleter};
+if (size != 0) {
+    storage.reset(static_cast<float*>(::operator new[](size * sizeof(float), alignment)));
+}
+plan->forward(input, output, {storage.get(), size});
+```
+
+See [`dynamic_dispatch_caller.cpp`](https://github.com/ZL-Audio/zldsp_fft_develop/blob/main/examples/dynamic_dispatch_caller.cpp) for both runtime-dispatched plans and their scratch-owning counterparts.
+
 ## License
 
 `zldsp_fft` is licensed under the Apache-2.0 license ([LICENSE.md](https://github.com/ZL-Audio/zldsp_fft_develop/blob/main/LICENSE.md)). External submodules retain their respective licenses:

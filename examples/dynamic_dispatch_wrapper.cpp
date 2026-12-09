@@ -110,6 +110,120 @@ namespace zldsp_fft_example::HWY_NAMESPACE {
         zldsp::fft::HWY_NAMESPACE::RFFT<F> rfft_;
     };
 
+    template <typename F>
+    class CFFTPlanImpl final : public CFFTPlan<F> {
+        using Plan = zldsp::fft::HWY_NAMESPACE::CFFTPlan<F>;
+
+    public:
+        explicit CFFTPlanImpl(const std::size_t order) : plan_(order) {
+        }
+
+        int64_t target() const noexcept override {
+            return HWY_TARGET;
+        }
+
+        std::size_t get_scratch_size() const noexcept override {
+            return plan_.get_scratch_size();
+        }
+
+        std::size_t get_scratch_alignment() const noexcept override {
+            return Plan::kScratchAlignment;
+        }
+
+        void forward(Complex<F>* input, Complex<F>* output, std::span<F> scratch) const noexcept override {
+            plan_.forward(input, output, scratch);
+        }
+
+        void forward(Complex<F>* input, SoA<F> output, std::span<F> scratch) const noexcept override {
+            plan_.forward(input, output, scratch);
+        }
+
+        void forward(SoA<F> input, Complex<F>* output, std::span<F> scratch) const noexcept override {
+            plan_.forward(input, output, scratch);
+        }
+
+        void forward(SoA<F> input, SoA<F> output, std::span<F> scratch) const noexcept override {
+            plan_.forward(input, output, scratch);
+        }
+
+        void backward(Complex<F>* input, Complex<F>* output, std::span<F> scratch) const noexcept override {
+            plan_.backward(input, output, scratch);
+        }
+
+        void backward(Complex<F>* input, SoA<F> output, std::span<F> scratch) const noexcept override {
+            plan_.backward(input, output, scratch);
+        }
+
+        void backward(SoA<F> input, Complex<F>* output, std::span<F> scratch) const noexcept override {
+            plan_.backward(input, output, scratch);
+        }
+
+        void backward(SoA<F> input, SoA<F> output, std::span<F> scratch) const noexcept override {
+            plan_.backward(input, output, scratch);
+        }
+
+    private:
+        const Plan plan_;
+    };
+
+    template <typename F>
+    class RFFTPlanImpl final : public RFFTPlan<F> {
+        using Plan = zldsp::fft::HWY_NAMESPACE::RFFTPlan<F>;
+
+    public:
+        explicit RFFTPlanImpl(const std::size_t order) : plan_(order) {
+        }
+
+        int64_t target() const noexcept override {
+            return HWY_TARGET;
+        }
+
+        std::size_t get_scratch_size() const noexcept override {
+            return plan_.get_scratch_size();
+        }
+
+        std::size_t get_scratch_alignment() const noexcept override {
+            return Plan::kScratchAlignment;
+        }
+
+        void forward(F* input, Complex<F>* output, std::span<F> scratch) const noexcept override {
+            plan_.forward(input, output, scratch);
+        }
+
+        void forward(F* input, SoA<F> output, std::span<F> scratch) const noexcept override {
+            plan_.forward(input, output, scratch);
+        }
+
+        void backward(Complex<F>* input, F* output, std::span<F> scratch) const noexcept override {
+            plan_.backward(input, output, scratch);
+        }
+
+        void backward(SoA<F> input, F* output, std::span<F> scratch) const noexcept override {
+            plan_.backward(input, output, scratch);
+        }
+
+        void forward_sqr_mag(F* input, F* output, std::span<F> scratch) const noexcept override {
+            plan_.forward_sqr_mag(input, output, scratch);
+        }
+
+        void convolve(const F* input, const Complex<F>* spectrum, F* output,
+                      std::span<F> scratch) const noexcept override {
+            plan_.convolve(input, spectrum, output, scratch);
+        }
+
+        void convolve(const F* input, std::array<const F*, 2> spectrum, F* output,
+                      std::span<F> scratch) const noexcept override {
+            plan_.convolve(input, spectrum, output, scratch);
+        }
+
+        void convolve(const F* input, const F* spectrum, F* output, std::span<F> scratch) const noexcept override {
+            plan_.convolve(input, spectrum, output, scratch);
+        }
+
+    private:
+        const Plan plan_;
+    };
+
     CFFT<float>* prepare_cfft_float_impl(const std::size_t order) {
         return new CFFTImpl<float>(order);
     }
@@ -125,6 +239,22 @@ namespace zldsp_fft_example::HWY_NAMESPACE {
     RFFT<double>* prepare_rfft_double_impl(const std::size_t order) {
         return new RFFTImpl<double>(order);
     }
+
+    const CFFTPlan<float>* prepare_cfft_plan_float_impl(const std::size_t order) {
+        return new CFFTPlanImpl<float>(order);
+    }
+
+    const CFFTPlan<double>* prepare_cfft_plan_double_impl(const std::size_t order) {
+        return new CFFTPlanImpl<double>(order);
+    }
+
+    const RFFTPlan<float>* prepare_rfft_plan_float_impl(const std::size_t order) {
+        return new RFFTPlanImpl<float>(order);
+    }
+
+    const RFFTPlan<double>* prepare_rfft_plan_double_impl(const std::size_t order) {
+        return new RFFTPlanImpl<double>(order);
+    }
 }
 
 HWY_AFTER_NAMESPACE();
@@ -136,6 +266,10 @@ namespace zldsp_fft_example {
     HWY_EXPORT(prepare_cfft_double_impl);
     HWY_EXPORT(prepare_rfft_float_impl);
     HWY_EXPORT(prepare_rfft_double_impl);
+    HWY_EXPORT(prepare_cfft_plan_float_impl);
+    HWY_EXPORT(prepare_cfft_plan_double_impl);
+    HWY_EXPORT(prepare_rfft_plan_float_impl);
+    HWY_EXPORT(prepare_rfft_plan_double_impl);
 
     namespace detail {
         std::unique_ptr<CFFT<float>> prepare_cfft_float(const std::size_t order) {
@@ -156,6 +290,26 @@ namespace zldsp_fft_example {
         std::unique_ptr<RFFT<double>> prepare_rfft_double(const std::size_t order) {
             return std::unique_ptr<RFFT<double>>(
                 HWY_DYNAMIC_DISPATCH(prepare_rfft_double_impl)(order));
+        }
+
+        std::unique_ptr<const CFFTPlan<float>> prepare_cfft_plan_float(const std::size_t order) {
+            return std::unique_ptr<const CFFTPlan<float>>(
+                HWY_DYNAMIC_DISPATCH(prepare_cfft_plan_float_impl)(order));
+        }
+
+        std::unique_ptr<const CFFTPlan<double>> prepare_cfft_plan_double(const std::size_t order) {
+            return std::unique_ptr<const CFFTPlan<double>>(
+                HWY_DYNAMIC_DISPATCH(prepare_cfft_plan_double_impl)(order));
+        }
+
+        std::unique_ptr<const RFFTPlan<float>> prepare_rfft_plan_float(const std::size_t order) {
+            return std::unique_ptr<const RFFTPlan<float>>(
+                HWY_DYNAMIC_DISPATCH(prepare_rfft_plan_float_impl)(order));
+        }
+
+        std::unique_ptr<const RFFTPlan<double>> prepare_rfft_plan_double(const std::size_t order) {
+            return std::unique_ptr<const RFFTPlan<double>>(
+                HWY_DYNAMIC_DISPATCH(prepare_rfft_plan_double_impl)(order));
         }
     }
 }
