@@ -8,7 +8,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
-#include <utility>
 
 #include <hwy/highway.h>
 
@@ -907,21 +906,41 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         }
     }
 
+    template <bool reconstruct, size_t arm, typename D, typename F>
+    HWY_INLINE void load_macro_dif_twiddle(D d, const F* w, const F* coarse,
+                                           hn::Vec<D>& wr, hn::Vec<D>& wi) noexcept {
+        static constexpr size_t lanes = hn::MaxLanes(d);
+        static constexpr size_t component = 2 * (arm - 1);
+        const auto fr = hn::Load(d, w + component * lanes);
+        const auto fi = hn::Load(d, w + (component + 1) * lanes);
+        if constexpr (reconstruct) {
+            const auto cr = hn::Set(d, coarse[component]);
+            const auto ci = hn::Set(d, coarse[component + 1]);
+            wr = hn::NegMulAdd(fi, ci, hn::Mul(fr, cr));
+            wi = hn::MulAdd(fi, cr, hn::Mul(fr, ci));
+        } else {
+            wr = fr;
+            wi = fi;
+        }
+    }
+
     /**
      * perform a subrange of a Cooley-Tukey DIF radix-4 first pass with the full node's arm spacing
      * @tparam is_forward
+     * @tparam reconstruct multiply coarse and fine twiddle factors in registers
      * @tparam F
      * @tparam Ptr
      * @param in
      * @param out_aosoa
      * @param n
      * @param count number of butterfly positions, starting at the shifted input/output pointers
-     * @param w
+     * @param w dense twiddles or the SIMD-block fine factors
+     * @param coarse six scalar coarse factors for the tile, when reconstructing
      */
-    template <bool is_forward, typename F, typename Ptr>
+    template <bool is_forward, bool reconstruct = false, typename F, typename Ptr>
     inline void radix4_first_pass_dif_fused_aosoa_range(Ptr in, F* HWY_RESTRICT out_aosoa,
                                                         const size_t n, const size_t count,
-                                                        const F* HWY_RESTRICT w) noexcept {
+                                                        const F* HWY_RESTRICT w, const F* coarse = nullptr) noexcept {
         static constexpr hn::ScalableTag<F> d;
         static constexpr size_t lanes = hn::MaxLanes(d);
 
@@ -956,9 +975,10 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             hn::Vec<decltype(d)> r1, i1, r3, i3;
             load_complex<is_forward>(d, in_shift.shift(in_offset1), r1, i1);
             load_complex<is_forward>(d, in_shift.shift(in_offset3), r3, i3);
+            // Finish one component's sum and difference together to shorten input lifetimes.
             const auto t2_r = hn::Add(r1, r3);
-            const auto t2_i = hn::Add(i1, i3);
             const auto t3_r = hn::Sub(r1, r3);
+            const auto t2_i = hn::Add(i1, i3);
             const auto t3_i = hn::Sub(i1, i3);
             {
                 const auto y0_r = hn::Add(t0_r, t2_r);
@@ -969,8 +989,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             {
                 const auto y2_r = hn::Sub(t0_r, t2_r);
                 const auto y2_i = hn::Sub(t0_i, t2_i);
-                const auto w2_r = hn::Load(d, w_shift + lanes * 2);
-                const auto w2_i = hn::Load(d, w_shift + lanes * 3);
+                hn::Vec<decltype(d)> w2_r, w2_i;
+                load_macro_dif_twiddle<reconstruct, 2>(d, w_shift, coarse, w2_r, w2_i);
                 const auto out2_r = hn::NegMulAdd(y2_i, w2_i, hn::Mul(y2_r, w2_r));
                 const auto out2_i = hn::MulAdd(y2_i, w2_r, hn::Mul(y2_r, w2_i));
 
@@ -980,8 +1000,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             {
                 const auto y1_r = hn::Add(t1_r, t3_i);
                 const auto y1_i = hn::Sub(t1_i, t3_r);
-                const auto w1_r = hn::Load(d, w_shift);
-                const auto w1_i = hn::Load(d, w_shift + lanes);
+                hn::Vec<decltype(d)> w1_r, w1_i;
+                load_macro_dif_twiddle<reconstruct, 1>(d, w_shift, coarse, w1_r, w1_i);
                 const auto out1_r = hn::NegMulAdd(y1_i, w1_i, hn::Mul(y1_r, w1_r));
                 const auto out1_i = hn::MulAdd(y1_i, w1_r, hn::Mul(y1_r, w1_i));
 
@@ -991,8 +1011,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             {
                 const auto y3_r = hn::Sub(t1_r, t3_i);
                 const auto y3_i = hn::Add(t1_i, t3_r);
-                const auto w3_r = hn::Load(d, w_shift + lanes * 4);
-                const auto w3_i = hn::Load(d, w_shift + lanes * 5);
+                hn::Vec<decltype(d)> w3_r, w3_i;
+                load_macro_dif_twiddle<reconstruct, 3>(d, w_shift, coarse, w3_r, w3_i);
                 const auto out3_r = hn::NegMulAdd(y3_i, w3_i, hn::Mul(y3_r, w3_r));
                 const auto out3_i = hn::MulAdd(y3_i, w3_r, hn::Mul(y3_r, w3_i));
 
@@ -1004,15 +1024,18 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
     /**
      * perform a subrange of a Cooley-Tukey DIF radix-4 block with the full node's arm spacing
+     * @tparam reconstruct multiply coarse and fine twiddle factors in registers
      * @tparam F
      * @param workspace
      * @param width
      * @param count number of butterfly positions, starting at the shifted workspace pointer
-     * @param w
+     * @param w dense twiddles or the SIMD-block fine factors
+     * @param coarse six scalar coarse factors for the tile, when reconstructing
      */
-    template <typename F>
+    template <bool reconstruct = false, typename F>
     HWY_INLINE void radix4_dif_aosoa_block_range(F* HWY_RESTRICT workspace, const size_t width,
-                                                 const size_t count, const F* HWY_RESTRICT w) noexcept {
+                                                 const size_t count, const F* HWY_RESTRICT w,
+                                                 const F* coarse = nullptr) noexcept {
         static constexpr hn::ScalableTag<F> d;
         static constexpr size_t lanes = hn::MaxLanes(d);
 
@@ -1058,8 +1081,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             {
                 const auto y2_r = hn::Sub(t0_r, t2_r);
                 const auto y2_i = hn::Sub(t0_i, t2_i);
-                const auto w2_r = hn::Load(d, w_shift + lanes * 2);
-                const auto w2_i = hn::Load(d, w_shift + lanes * 3);
+                hn::Vec<decltype(d)> w2_r, w2_i;
+                load_macro_dif_twiddle<reconstruct, 2>(d, w_shift, coarse, w2_r, w2_i);
                 const auto out2_r = hn::NegMulAdd(y2_i, w2_i, hn::Mul(y2_r, w2_r));
                 const auto out2_i = hn::MulAdd(y2_i, w2_r, hn::Mul(y2_r, w2_i));
 
@@ -1069,8 +1092,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             {
                 const auto y1_r = hn::Add(t1_r, t3_i);
                 const auto y1_i = hn::Sub(t1_i, t3_r);
-                const auto w1_r = hn::Load(d, w_shift);
-                const auto w1_i = hn::Load(d, w_shift + lanes);
+                hn::Vec<decltype(d)> w1_r, w1_i;
+                load_macro_dif_twiddle<reconstruct, 1>(d, w_shift, coarse, w1_r, w1_i);
                 const auto out1_r = hn::NegMulAdd(y1_i, w1_i, hn::Mul(y1_r, w1_r));
                 const auto out1_i = hn::MulAdd(y1_i, w1_r, hn::Mul(y1_r, w1_i));
 
@@ -1080,8 +1103,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             {
                 const auto y3_r = hn::Sub(t1_r, t3_i);
                 const auto y3_i = hn::Add(t1_i, t3_r);
-                const auto w3_r = hn::Load(d, w_shift + lanes * 4);
-                const auto w3_i = hn::Load(d, w_shift + lanes * 5);
+                hn::Vec<decltype(d)> w3_r, w3_i;
+                load_macro_dif_twiddle<reconstruct, 3>(d, w_shift, coarse, w3_r, w3_i);
                 const auto out3_r = hn::NegMulAdd(y3_i, w3_i, hn::Mul(y3_r, w3_r));
                 const auto out3_i = hn::MulAdd(y3_i, w3_r, hn::Mul(y3_r, w3_i));
 
@@ -1122,37 +1145,6 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * reconstruct one macro twiddle tile before entering the radix-4 butterfly
-     * @tparam F
-     * @param w
-     * @param tile_width
-     * @param tile_index
-     * @param tile
-     */
-    template <typename F>
-    HWY_NOINLINE void reconstruct_macro_twiddle_tile(const F* HWY_RESTRICT w, const size_t tile_width,
-                                                     const size_t tile_index, F* HWY_RESTRICT tile) noexcept {
-        static constexpr hn::ScalableTag<F> d;
-        static constexpr size_t lanes = hn::MaxLanes(d);
-        const F* coarse = w + 6 * tile_width + 6 * tile_index;
-        HWY_UNROLL(1)
-        for (size_t r = 0; r < tile_width; r += lanes) {
-            HWY_UNROLL(3)
-            for (size_t m = 0; m < 3; ++m) {
-                const auto cr = hn::Set(d, coarse[2 * m]);
-                const auto ci = hn::Set(d, coarse[2 * m + 1]);
-                const size_t offset = 6 * r + 2 * m * lanes;
-                const auto fr = hn::Load(d, w + offset);
-                const auto fi = hn::Load(d, w + offset + lanes);
-                const auto wr = hn::NegMulAdd(fi, ci, hn::Mul(fr, cr));
-                const auto wi = hn::MulAdd(fi, cr, hn::Mul(fr, ci));
-                hn::Store(wr, d, tile + offset);
-                hn::Store(wi, d, tile + offset + lanes);
-            }
-        }
-    }
-
-    /**
      * perform a Cooley-Tukey DIF radix-4 first pass with compact twiddles
      * @tparam is_forward
      * @tparam F
@@ -1162,18 +1154,18 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * @param n
      * @param w
      * @param tile_width
-     * @param tile
      */
     template <bool is_forward, typename F, typename Ptr>
     inline void radix4_first_pass_dif_compact_aosoa(Ptr in, F* HWY_RESTRICT out_aosoa,
                                                     const size_t n, const F* HWY_RESTRICT w,
-                                                    const size_t tile_width, F* HWY_RESTRICT tile) noexcept {
+                                                    const size_t tile_width) noexcept {
         const size_t width = n >> 2;
+        // The first tile's coarse factors are unity.
         radix4_first_pass_dif_fused_aosoa_range<is_forward>(in, out_aosoa, n, tile_width, w);
-        for (size_t begin = tile_width, tile_index = 1; begin < width; begin += tile_width, ++tile_index) {
-            reconstruct_macro_twiddle_tile(w, tile_width, tile_index, tile);
-            radix4_first_pass_dif_fused_aosoa_range<is_forward>(
-                in.shift(Ptr::get_complex_offset(begin)), out_aosoa + 2 * begin, n, tile_width, tile);
+        const F* coarse = w + 6 * (tile_width + 1);
+        for (size_t begin = tile_width; begin < width; begin += tile_width, coarse += 6) {
+            radix4_first_pass_dif_fused_aosoa_range<is_forward, true>(
+                in.shift(Ptr::get_complex_offset(begin)), out_aosoa + 2 * begin, n, tile_width, w, coarse);
         }
     }
 
@@ -1239,13 +1231,11 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * @param num_stages
      * @param w
      * @param stages
-     * @param tile
      */
     template <typename F>
     inline void radix4_dif_compact_aosoa_depth_first(F* HWY_RESTRICT workspace, const size_t n, const size_t width,
                                                      const size_t num_stages, const F* HWY_RESTRICT w,
-                                                     const MacroTwiddleStage* HWY_RESTRICT stages,
-                                                     F* HWY_RESTRICT tile) noexcept {
+                                                     const MacroTwiddleStage* HWY_RESTRICT stages) noexcept {
         const size_t tile_width = stages[0].tile_width;
         if (tile_width == 0) {
             // use dense traversal for this stage and all smaller descendants
@@ -1256,14 +1246,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         for (size_t block = 0; block < n; block += sub_n) {
             F* block_workspace = workspace + 2 * block;
             radix4_dif_aosoa_block_range(block_workspace, width, tile_width, w);
-            for (size_t begin = tile_width, tile_index = 1; begin < width; begin += tile_width, ++tile_index) {
-                reconstruct_macro_twiddle_tile(w, tile_width, tile_index, tile);
-                radix4_dif_aosoa_block_range(block_workspace + 2 * begin, width, tile_width, tile);
+            const F* coarse = w + 6 * (tile_width + 1);
+            for (size_t begin = tile_width; begin < width; begin += tile_width, coarse += 6) {
+                radix4_dif_aosoa_block_range<true>(block_workspace + 2 * begin, width, tile_width, w, coarse);
             }
-            // finish the entire parent before descendants reuse the tile
             if (num_stages > 1) {
                 radix4_dif_compact_aosoa_depth_first(block_workspace, sub_n, width >> 2, num_stages - 1,
-                                                     w + stages[0].w_stride, stages + 1, tile);
+                                                     w + stages[0].w_stride, stages + 1);
             }
         }
     }

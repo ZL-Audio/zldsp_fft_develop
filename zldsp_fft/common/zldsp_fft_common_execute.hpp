@@ -487,11 +487,10 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     HWY_INLINE void execute_hybrid_macro(const CFFTState<F>& state, InPtr in, F* HWY_RESTRICT scratch) noexcept {
         static constexpr size_t vector_bytes = hn::ScalableTag<F>{}.MaxBytes();
         F* HWY_RESTRICT macro_workspace = scratch;
-        F* HWY_RESTRICT macro_w_tile = scratch + state.macro_w_tile_offset;
         const F* HWY_RESTRICT w = state.macro_w.get();
         if constexpr (vector_bytes == 32) {
             common::radix4_first_pass_dif_compact_aosoa<is_forward>(
-                in, macro_workspace, state.cfft_size, w, state.macro_stages[0].tile_width, macro_w_tile);
+                in, macro_workspace, state.cfft_size, w, state.macro_stages[0].tile_width);
         } else {
             common::radix4_first_pass_dif_fused_aosoa<is_forward>(in, macro_workspace, state.cfft_size, w);
         }
@@ -503,7 +502,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             if constexpr (vector_bytes == 32) {
                 common::radix4_dif_compact_aosoa_depth_first(macro_workspace,
                                                              state.cfft_size, width, remaining_stages,
-                                                             w, state.macro_stages.data() + 1, macro_w_tile);
+                                                             w, state.macro_stages.data() + 1);
             } else {
                 common::radix4_dif_aosoa_depth_first(macro_workspace,
                                                      state.cfft_size, width, remaining_stages,

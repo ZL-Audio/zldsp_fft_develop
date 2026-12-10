@@ -48,7 +48,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      */
     template <typename F>
     [[nodiscard]] inline size_t get_macro_twiddle_tile_width() {
-        // budget half of L1 for the fine factors and reconstruction tile
+        // budget a quarter of L1 for the fine factors
         const size_t max_tile_width = get_l1d_cache_size() / (24 * sizeof(F));
         static constexpr size_t lanes = hn::MaxLanes(hn::ScalableTag<F>());
         return std::max(lanes, std::min<size_t>(256, std::bit_floor(max_tile_width)));
@@ -85,8 +85,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * read-only CFFT plan; the buffers written during a transform live in caller-provided scratch,
-     * laid out as [workspace | macro twiddle tile]
+     * read-only CFFT plan; transform workspace lives in caller-provided scratch
      */
     template <typename F>
     struct CFFTState {
@@ -109,7 +108,6 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         std::vector<size_t> radix4_digit_reversal;
 
         // scratch layout, in F elements
-        size_t macro_w_tile_offset = 0;
         size_t scratch_size = 0;
     };
 
@@ -420,19 +418,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             state.transpose_tile_stride =
                 transpose_tile_rows * (micro_fft_size + get_transpose_padding<F>()) + get_cache_color_padding<F>();
 
-            const size_t workspace_size =
+            state.scratch_size =
                 2 * state.macro_stride + 2 * state.transpose_tile_stride + 2 * state.micro_stride;
-            state.scratch_size = workspace_size;
-
-            size_t tile_width = 0;
-            for (const auto& stage : state.macro_stages) {
-                tile_width = std::max(tile_width, stage.tile_width);
-            }
-            if (tile_width != 0) {
-                // keep the tile off the cache sets the end of the workspace maps to
-                state.macro_w_tile_offset = align_scratch_count<F>(workspace_size) + get_cache_color_padding<F>();
-                state.scratch_size = state.macro_w_tile_offset + 6 * tile_width;
-            }
 
             common::init_radix4_digit_reversal(state.num_micro_ffts, state.num_macro_stages,
                                                state.radix4_digit_reversal);

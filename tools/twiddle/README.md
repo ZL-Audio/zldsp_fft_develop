@@ -33,7 +33,7 @@ Implemented in [`zldsp_fft_common_twiddle.hpp`](https://github.com/ZL-Audio/zlds
 
 Compensated arithmetic (`two_sum`, `normalize`, and Dekker `product`) requires uncontracted intermediate rounding while preserving explicit Highway intrinsic FMAs. [`zldsp_fft_common_twiddle.hpp`](https://github.com/ZL-Audio/zldsp_fft_develop/blob/main/zldsp_fft/common/zldsp_fft_common_twiddle.hpp) applies scoped pragmas and restores the surrounding settings afterward:
 
-- **Clang / AppleClang**: Uses `float_control(precise, on, push)` and `clang fp contract(off)`. Supports default contraction, `-ffp-contract=off`, or `-ffp-contract=fast-honor-pragmas` (used by this repository's Release builds). **Do not use plain `-ffp-contract=fast`**, which can fuse operations in the backend despite IR pragmas.
+- **Clang / AppleClang**: Uses `float_control(precise, on, push)` and `clang fp contract(off)`. Supports default contraction (`-ffp-contract=on`), `-ffp-contract=off`, or `-ffp-contract=fast-honor-pragmas` (used by this repository's Release builds when supported, falling back to `-ffp-contract=on` on older Clang). **Do not use plain `-ffp-contract=fast`**, which can fuse operations in the backend despite IR pragmas.
 - **GCC**: Uses scoped `GCC optimize("no-fast-math", "fp-contract=off")`.
 - **MSVC** (Visual Studio 2022+): Uses scoped `float_control(precise, on, push)`, which disables implicit contraction while leaving intrinsic FMAs intact.
 
