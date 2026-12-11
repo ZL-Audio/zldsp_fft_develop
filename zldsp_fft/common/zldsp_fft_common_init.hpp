@@ -54,6 +54,12 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         return std::max(lanes, std::min<size_t>(256, std::bit_floor(max_tile_width)));
     }
 
+    /**
+     * allocate aligned storage for count elements, or nullptr when count is zero
+     * @tparam T
+     * @param count
+     * @return aligned unique pointer
+     */
     template <typename T>
     [[nodiscard]] inline hwy::AlignedFreeUniquePtr<T[]> allocate_aligned(const size_t count) {
         // Highway aborts on an empty allocation
@@ -130,7 +136,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * @tparam F
      * @param cfft_size
      * @return stride in scalar elements
-    */
+     */
     template <typename F>
     [[nodiscard]] inline constexpr size_t get_cfft_stride(const size_t cfft_size) noexcept {
         return cfft_size + (64 / sizeof(F)) + 16;
@@ -140,7 +146,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * get padding for each terminal-transpose row
      * @tparam F
      * @return padding in scalar elements
-    */
+     */
     template <typename F>
     [[nodiscard]] inline constexpr size_t get_transpose_padding() noexcept {
         return 64 / sizeof(std::complex<F>);
@@ -167,7 +173,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         });
     }
 
-    // emit directly into SIMD blocks
+    /**
+     * generate dense radix-4 twiddle factors directly into SIMD blocks
+     * @tparam F
+     * @tparam lanes
+     * @param width
+     * @param w
+     */
     template <typename F, size_t lanes>
     inline void generate_dense_radix4_w(const size_t width, F* const w) {
         twiddle::generate_radix4<F>(width << 2, [&](const size_t m, const size_t k, const twiddle::Pair<F> p) {

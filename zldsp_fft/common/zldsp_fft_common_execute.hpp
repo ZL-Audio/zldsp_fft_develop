@@ -26,11 +26,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     template <typename F, size_t width>
     inline constexpr size_t get_fixed_stockham_w_stride() noexcept {
         constexpr size_t lanes = hn::MaxLanes(hn::ScalableTag<F>());
-        if constexpr (width == 4) {
-            return 6 * std::max<size_t>(4, lanes);
-        } else {
-            return 6 * std::max<size_t>(width, lanes);
-        }
+        return 6 * std::max<size_t>(width, lanes);
     }
 
     template <size_t n, size_t width, bool is_forward, typename F, typename OutPtr>
@@ -126,7 +122,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * execute Stockham CFFT. RFFT can reuse a workspace half as input or output across passes.
+     * execute Stockham CFFT; RFFT can reuse a workspace half as input or output across passes
      * @tparam is_forward
      * @tparam F
      * @tparam InPtr
@@ -431,7 +427,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
     template <size_t micro_order, bool is_forward, typename F, typename OutPtr>
     HWY_NOINLINE void execute_hybrid_tail(const CFFTState<F>& state, OutPtr out, F* HWY_RESTRICT scratch) noexcept {
-        static_assert(micro_order == 0 || (micro_order >= 8 && micro_order <= 10));
+        static_assert(micro_order == 0 || (micro_order >= 8 && micro_order <= 11));
         const size_t micro_fft_size = [&]() {
             if constexpr (micro_order == 0) {
                 return static_cast<size_t>(1) << state.micro_order;
@@ -481,7 +477,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * @tparam InPtr
      * @param state CFFT state with at least one macro stage
      * @param in
-     * @param scratch aligned scratch of state.scratch_size elements
+     * @param scratch aligned scratch of at least state.scratch_size elements
      */
     template <bool is_forward, typename F, typename InPtr>
     HWY_INLINE void execute_hybrid_macro(const CFFTState<F>& state, InPtr in, F* HWY_RESTRICT scratch) noexcept {
@@ -518,7 +514,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * @tparam OutPtr
      * @param state
      * @param out
-     * @param scratch aligned scratch of state.scratch_size elements
+     * @param scratch aligned scratch of at least state.scratch_size elements
      */
     template <bool is_forward, typename F, typename OutPtr>
     HWY_INLINE void dispatch_hybrid_tail(const CFFTState<F>& state, OutPtr out, F* HWY_RESTRICT scratch) noexcept {
@@ -531,6 +527,9 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             return;
         case 10:
             execute_hybrid_tail<10, is_forward>(state, out, scratch);
+            return;
+        case 11:
+            execute_hybrid_tail<11, is_forward>(state, out, scratch);
             return;
         default:
             execute_hybrid_tail<0, is_forward>(state, out, scratch);
@@ -547,7 +546,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * @param state
      * @param in
      * @param out
-     * @param scratch aligned scratch of state.scratch_size elements
+     * @param scratch aligned scratch of at least state.scratch_size elements (may be null when state.scratch_size == 0)
      */
     template <bool is_forward, typename F, typename InPtr, typename OutPtr>
     HWY_INLINE void execute_cfft(const CFFTState<F>& state, InPtr in, OutPtr out, F* scratch) noexcept {

@@ -20,7 +20,7 @@ namespace zldsp_fft_example {
     public:
         virtual ~CFFT() = default;
 
-        virtual int64_t target() const noexcept = 0;
+        [[nodiscard]] virtual int64_t target() const noexcept = 0;
 
         virtual void forward(Complex<F>* input, Complex<F>* output) noexcept = 0;
         virtual void forward(Complex<F>* input, SoA<F> output) noexcept = 0;
@@ -37,7 +37,7 @@ namespace zldsp_fft_example {
     public:
         virtual ~RFFT() = default;
 
-        virtual int64_t target() const noexcept = 0;
+        [[nodiscard]] virtual int64_t target() const noexcept = 0;
 
         virtual void forward(F* input, Complex<F>* output) noexcept = 0;
         virtual void forward(F* input, SoA<F> output) noexcept = 0;

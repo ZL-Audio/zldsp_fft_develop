@@ -23,7 +23,7 @@ HWY_BEFORE_NAMESPACE();
 
 namespace zldsp::fft::HWY_NAMESPACE {
     /**
-     * RFFT plan with const transform methods. Concurrent transforms need separate scratch and writable buffers.
+     * Read-only RFFT plan. Concurrent transforms need separate scratch and writable buffers.
      *
      * Pass at least get_scratch_size() F elements aligned to kScratchAlignment bytes.
      * The scratch span must be disjoint from input, output, and the convolution spectrum,
@@ -65,7 +65,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
 
     public:
         /**
-         * byte alignment the scratch passed to a transform must have
+         * required alignment in bytes for the scratch buffer
          */
         static constexpr size_t kScratchAlignment = common::kScratchAlignment;
 
@@ -130,7 +130,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * perform forward RFFT from real input to AoS output
          * @param in_buffer
          * @param out_buffer
-         * @param scratch at least get_scratch_size() elements, aligned to kScratchAlignment bytes
+         * @param scratch caller-provided workspace as documented on RFFTPlan
          */
         void forward(F* in_buffer, Complex* out_buffer, std::span<F> scratch) const noexcept {
             execute_forward(in_buffer, common::make_aos(out_buffer), scratch);
@@ -140,7 +140,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * perform forward RFFT from real input to SoA output
          * @param in_buffer
          * @param out_buffer
-         * @param scratch at least get_scratch_size() elements, aligned to kScratchAlignment bytes
+         * @param scratch caller-provided workspace as documented on RFFTPlan
          */
         void forward(F* in_buffer, std::array<F*, 2> out_buffer, std::span<F> scratch) const noexcept {
             execute_forward(in_buffer, common::make_soa(out_buffer), scratch);
@@ -150,7 +150,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * perform backward RFFT from AoS input to real output
          * @param in_buffer
          * @param out_buffer
-         * @param scratch at least get_scratch_size() elements, aligned to kScratchAlignment bytes
+         * @param scratch caller-provided workspace as documented on RFFTPlan
          */
         void backward(Complex* in_buffer, F* out_buffer, std::span<F> scratch) const noexcept {
             execute_backward(common::make_aos(in_buffer), out_buffer, scratch);
@@ -160,7 +160,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * perform backward RFFT from SoA input to real output
          * @param in_buffer
          * @param out_buffer
-         * @param scratch at least get_scratch_size() elements, aligned to kScratchAlignment bytes
+         * @param scratch caller-provided workspace as documented on RFFTPlan
          */
         void backward(std::array<F*, 2> in_buffer, F* out_buffer, std::span<F> scratch) const noexcept {
             execute_backward(common::make_soa(in_buffer), out_buffer, scratch);
@@ -170,7 +170,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * perform forward RFFT and write squared magnitudes
          * @param in_buffer
          * @param out_buffer
-         * @param scratch at least get_scratch_size() elements, aligned to kScratchAlignment bytes
+         * @param scratch caller-provided workspace as documented on RFFTPlan
          */
         void forward_sqr_mag(F* in_buffer, F* out_buffer, std::span<F> scratch) const noexcept {
             execute_forward_sqr_mag(in_buffer, out_buffer, scratch);
@@ -181,7 +181,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param in_buffer
          * @param spectrum
          * @param out_buffer
-         * @param scratch at least get_scratch_size() elements, aligned to kScratchAlignment bytes
+         * @param scratch caller-provided workspace as documented on RFFTPlan
          */
         void convolve(const F* in_buffer, const Complex* spectrum, F* out_buffer, std::span<F> scratch) const noexcept {
             execute_convolve(in_buffer, common::make_aos(spectrum), out_buffer, scratch);
@@ -192,7 +192,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param in_buffer
          * @param spectrum
          * @param out_buffer
-         * @param scratch at least get_scratch_size() elements, aligned to kScratchAlignment bytes
+         * @param scratch caller-provided workspace as documented on RFFTPlan
          */
         void convolve(const F* in_buffer, std::array<const F*, 2> spectrum, F* out_buffer,
                       std::span<F> scratch) const noexcept {
@@ -204,7 +204,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param in_buffer
          * @param spectrum
          * @param out_buffer
-         * @param scratch at least get_scratch_size() elements, aligned to kScratchAlignment bytes
+         * @param scratch caller-provided workspace as documented on RFFTPlan
          */
         void convolve(const F* in_buffer, const F* spectrum, F* out_buffer, std::span<F> scratch) const noexcept {
             execute_convolve(in_buffer, spectrum, out_buffer, scratch);
@@ -226,6 +226,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * make a SoA pointer to a buffer inside the scratch
          * @param scratch
          * @param offsets
+         * @return SoA pointer wrapper
          */
         [[nodiscard]] static common::SoAPtr<F> at(F* scratch, const ScratchSoA offsets) noexcept {
             return common::make_soa<F>({scratch + offsets.real, scratch + offsets.imag});
@@ -237,6 +238,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param a_count
          * @param b
          * @param b_count
+         * @return true if the ranges overlap
          */
         [[nodiscard]] static bool buffers_overlap(const F* a, const size_t a_count,
                                                  const F* b, const size_t b_count) noexcept {
@@ -259,6 +261,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @tparam InPtr
          * @param in
          * @param out
+         * @return true if input and output overlap
          */
         template <typename InPtr>
         [[nodiscard]] bool backward_input_overlaps_output(InPtr in, const F* out) const noexcept {
