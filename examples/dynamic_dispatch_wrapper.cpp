@@ -30,11 +30,11 @@ namespace zldsp_fft_example::HWY_NAMESPACE {
             cfft_.forward(input, output);
         }
 
-        void forward(std::array<const F*, 2> input, Complex<F>* output) noexcept override {
+        void forward(ConstSoA<F> input, Complex<F>* output) noexcept override {
             cfft_.forward(input, output);
         }
 
-        void forward(std::array<const F*, 2> input, SoA<F> output) noexcept override {
+        void forward(ConstSoA<F> input, SoA<F> output) noexcept override {
             cfft_.forward(input, output);
         }
 
@@ -46,11 +46,11 @@ namespace zldsp_fft_example::HWY_NAMESPACE {
             cfft_.backward(input, output);
         }
 
-        void backward(std::array<const F*, 2> input, Complex<F>* output) noexcept override {
+        void backward(ConstSoA<F> input, Complex<F>* output) noexcept override {
             cfft_.backward(input, output);
         }
 
-        void backward(std::array<const F*, 2> input, SoA<F> output) noexcept override {
+        void backward(ConstSoA<F> input, SoA<F> output) noexcept override {
             cfft_.backward(input, output);
         }
 
@@ -81,7 +81,7 @@ namespace zldsp_fft_example::HWY_NAMESPACE {
             rfft_.backward(input, output);
         }
 
-        void backward(std::array<const F*, 2> input, F* output) noexcept override {
+        void backward(ConstSoA<F> input, F* output) noexcept override {
             rfft_.backward(input, output);
         }
 
@@ -93,7 +93,7 @@ namespace zldsp_fft_example::HWY_NAMESPACE {
             rfft_.convolve(input, spectrum, output);
         }
 
-        void convolve(const F* input, std::array<const F*, 2> spectrum, F* output) noexcept override {
+        void convolve(const F* input, ConstSoA<F> spectrum, F* output) noexcept override {
             rfft_.convolve(input, spectrum, output);
         }
 
@@ -133,11 +133,11 @@ namespace zldsp_fft_example::HWY_NAMESPACE {
             plan_.forward(input, output, scratch);
         }
 
-        void forward(std::array<const F*, 2> input, Complex<F>* output, std::span<F> scratch) const noexcept override {
+        void forward(ConstSoA<F> input, Complex<F>* output, std::span<F> scratch) const noexcept override {
             plan_.forward(input, output, scratch);
         }
 
-        void forward(std::array<const F*, 2> input, SoA<F> output, std::span<F> scratch) const noexcept override {
+        void forward(ConstSoA<F> input, SoA<F> output, std::span<F> scratch) const noexcept override {
             plan_.forward(input, output, scratch);
         }
 
@@ -149,11 +149,11 @@ namespace zldsp_fft_example::HWY_NAMESPACE {
             plan_.backward(input, output, scratch);
         }
 
-        void backward(std::array<const F*, 2> input, Complex<F>* output, std::span<F> scratch) const noexcept override {
+        void backward(ConstSoA<F> input, Complex<F>* output, std::span<F> scratch) const noexcept override {
             plan_.backward(input, output, scratch);
         }
 
-        void backward(std::array<const F*, 2> input, SoA<F> output, std::span<F> scratch) const noexcept override {
+        void backward(ConstSoA<F> input, SoA<F> output, std::span<F> scratch) const noexcept override {
             plan_.backward(input, output, scratch);
         }
 
@@ -193,7 +193,7 @@ namespace zldsp_fft_example::HWY_NAMESPACE {
             plan_.backward(input, output, scratch);
         }
 
-        void backward(std::array<const F*, 2> input, F* output, std::span<F> scratch) const noexcept override {
+        void backward(ConstSoA<F> input, F* output, std::span<F> scratch) const noexcept override {
             plan_.backward(input, output, scratch);
         }
 
@@ -206,7 +206,7 @@ namespace zldsp_fft_example::HWY_NAMESPACE {
             plan_.convolve(input, spectrum, output, scratch);
         }
 
-        void convolve(const F* input, std::array<const F*, 2> spectrum, F* output,
+        void convolve(const F* input, ConstSoA<F> spectrum, F* output,
                       std::span<F> scratch) const noexcept override {
             plan_.convolve(input, spectrum, output, scratch);
         }

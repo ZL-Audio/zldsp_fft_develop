@@ -16,6 +16,9 @@ namespace zldsp_fft_example {
     using SoA = std::array<F*, 2>;
 
     template <typename F>
+    using ConstSoA = std::array<const F*, 2>;
+
+    template <typename F>
     class CFFT {
     public:
         virtual ~CFFT() = default;
@@ -24,12 +27,12 @@ namespace zldsp_fft_example {
 
         virtual void forward(const Complex<F>* input, Complex<F>* output) noexcept = 0;
         virtual void forward(const Complex<F>* input, SoA<F> output) noexcept = 0;
-        virtual void forward(std::array<const F*, 2> input, Complex<F>* output) noexcept = 0;
-        virtual void forward(std::array<const F*, 2> input, SoA<F> output) noexcept = 0;
+        virtual void forward(ConstSoA<F> input, Complex<F>* output) noexcept = 0;
+        virtual void forward(ConstSoA<F> input, SoA<F> output) noexcept = 0;
         virtual void backward(const Complex<F>* input, Complex<F>* output) noexcept = 0;
         virtual void backward(const Complex<F>* input, SoA<F> output) noexcept = 0;
-        virtual void backward(std::array<const F*, 2> input, Complex<F>* output) noexcept = 0;
-        virtual void backward(std::array<const F*, 2> input, SoA<F> output) noexcept = 0;
+        virtual void backward(ConstSoA<F> input, Complex<F>* output) noexcept = 0;
+        virtual void backward(ConstSoA<F> input, SoA<F> output) noexcept = 0;
     };
 
     template <typename F>
@@ -42,10 +45,10 @@ namespace zldsp_fft_example {
         virtual void forward(const F* input, Complex<F>* output) noexcept = 0;
         virtual void forward(const F* input, SoA<F> output) noexcept = 0;
         virtual void backward(const Complex<F>* input, F* output) noexcept = 0;
-        virtual void backward(std::array<const F*, 2> input, F* output) noexcept = 0;
+        virtual void backward(ConstSoA<F> input, F* output) noexcept = 0;
         virtual void forward_sqr_mag(const F* input, F* output) noexcept = 0;
         virtual void convolve(const F* input, const Complex<F>* spectrum, F* output) noexcept = 0;
-        virtual void convolve(const F* input, std::array<const F*, 2> spectrum, F* output) noexcept = 0;
+        virtual void convolve(const F* input, ConstSoA<F> spectrum, F* output) noexcept = 0;
         virtual void convolve(const F* input, const F* spectrum, F* output) noexcept = 0;
     };
 
@@ -64,14 +67,12 @@ namespace zldsp_fft_example {
 
         virtual void forward(const Complex<F>* input, Complex<F>* output, std::span<F> scratch) const noexcept = 0;
         virtual void forward(const Complex<F>* input, SoA<F> output, std::span<F> scratch) const noexcept = 0;
-        virtual void forward(std::array<const F*, 2> input, Complex<F>* output,
-                             std::span<F> scratch) const noexcept = 0;
-        virtual void forward(std::array<const F*, 2> input, SoA<F> output, std::span<F> scratch) const noexcept = 0;
+        virtual void forward(ConstSoA<F> input, Complex<F>* output, std::span<F> scratch) const noexcept = 0;
+        virtual void forward(ConstSoA<F> input, SoA<F> output, std::span<F> scratch) const noexcept = 0;
         virtual void backward(const Complex<F>* input, Complex<F>* output, std::span<F> scratch) const noexcept = 0;
         virtual void backward(const Complex<F>* input, SoA<F> output, std::span<F> scratch) const noexcept = 0;
-        virtual void backward(std::array<const F*, 2> input, Complex<F>* output,
-                              std::span<F> scratch) const noexcept = 0;
-        virtual void backward(std::array<const F*, 2> input, SoA<F> output, std::span<F> scratch) const noexcept = 0;
+        virtual void backward(ConstSoA<F> input, Complex<F>* output, std::span<F> scratch) const noexcept = 0;
+        virtual void backward(ConstSoA<F> input, SoA<F> output, std::span<F> scratch) const noexcept = 0;
     };
 
     // The same scratch and buffer requirements apply to real transforms.
@@ -88,11 +89,11 @@ namespace zldsp_fft_example {
         virtual void forward(const F* input, Complex<F>* output, std::span<F> scratch) const noexcept = 0;
         virtual void forward(const F* input, SoA<F> output, std::span<F> scratch) const noexcept = 0;
         virtual void backward(const Complex<F>* input, F* output, std::span<F> scratch) const noexcept = 0;
-        virtual void backward(std::array<const F*, 2> input, F* output, std::span<F> scratch) const noexcept = 0;
+        virtual void backward(ConstSoA<F> input, F* output, std::span<F> scratch) const noexcept = 0;
         virtual void forward_sqr_mag(const F* input, F* output, std::span<F> scratch) const noexcept = 0;
         virtual void convolve(const F* input, const Complex<F>* spectrum, F* output,
                               std::span<F> scratch) const noexcept = 0;
-        virtual void convolve(const F* input, std::array<const F*, 2> spectrum, F* output,
+        virtual void convolve(const F* input, ConstSoA<F> spectrum, F* output,
                               std::span<F> scratch) const noexcept = 0;
         virtual void convolve(const F* input, const F* spectrum, F* output, std::span<F> scratch) const noexcept = 0;
     };
