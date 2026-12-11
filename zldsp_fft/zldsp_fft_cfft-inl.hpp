@@ -126,12 +126,12 @@ namespace zldsp::fft::HWY_NAMESPACE {
 
         /**
          * perform forward CFFT from mutable SoA input to AoS output
-         * @note Braced inputs such as {re, im} select the ConstSoA overload.
          * @param in_buffer
          * @param out_buffer
          * @param scratch caller-provided workspace as documented on CFFTPlan
          */
         void forward(std::same_as<SoA> auto in_buffer, Complex* out_buffer, std::span<F> scratch) const noexcept {
+            // constrained auto keeps braced {re, im} resolving to ConstSoA
             forward(ConstSoA{in_buffer[0], in_buffer[1]}, out_buffer, scratch);
         }
 
@@ -147,7 +147,6 @@ namespace zldsp::fft::HWY_NAMESPACE {
 
         /**
          * perform backward CFFT from mutable SoA input to AoS output
-         * @note Braced inputs such as {re, im} select the ConstSoA overload.
          * @param in_buffer
          * @param out_buffer
          * @param scratch caller-provided workspace as documented on CFFTPlan
@@ -168,7 +167,6 @@ namespace zldsp::fft::HWY_NAMESPACE {
 
         /**
          * perform forward CFFT from mutable SoA input to SoA output
-         * @note Braced inputs such as {re, im} select the ConstSoA overload.
          * @param in_buffer
          * @param out_buffer
          * @param scratch caller-provided workspace as documented on CFFTPlan
@@ -189,7 +187,6 @@ namespace zldsp::fft::HWY_NAMESPACE {
 
         /**
          * perform backward CFFT from mutable SoA input to SoA output
-         * @note Braced inputs such as {re, im} select the ConstSoA overload.
          * @param in_buffer
          * @param out_buffer
          * @param scratch caller-provided workspace as documented on CFFTPlan
@@ -290,7 +287,6 @@ namespace zldsp::fft::HWY_NAMESPACE {
 
         /**
          * perform forward CFFT from mutable SoA input to AoS output
-         * @note Braced inputs such as {re, im} select the ConstSoA overload.
          * @param in_buffer
          * @param out_buffer
          */
@@ -309,7 +305,6 @@ namespace zldsp::fft::HWY_NAMESPACE {
 
         /**
          * perform backward CFFT from mutable SoA input to AoS output
-         * @note Braced inputs such as {re, im} select the ConstSoA overload.
          * @param in_buffer
          * @param out_buffer
          */
@@ -328,7 +323,6 @@ namespace zldsp::fft::HWY_NAMESPACE {
 
         /**
          * perform forward CFFT from mutable SoA input to SoA output
-         * @note Braced inputs such as {re, im} select the ConstSoA overload.
          * @param in_buffer
          * @param out_buffer
          */
@@ -347,7 +341,6 @@ namespace zldsp::fft::HWY_NAMESPACE {
 
         /**
          * perform backward CFFT from mutable SoA input to SoA output
-         * @note Braced inputs such as {re, im} select the ConstSoA overload.
          * @param in_buffer
          * @param out_buffer
          */

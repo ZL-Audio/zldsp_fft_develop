@@ -82,11 +82,11 @@ namespace zldsp::fft {
 
         /**
          * perform forward CFFT from mutable SoA input to AoS output
-         * @note Braced inputs such as {re, im} select the ConstSoA overload.
          * @param in_buffer
          * @param out_buffer
          */
         void forward(std::same_as<SoA> auto in_buffer, Complex* out_buffer) noexcept {
+            // constrained auto keeps braced {re, im} resolving to ConstSoA
             forward(ConstSoA{in_buffer[0], in_buffer[1]}, out_buffer);
         }
 
@@ -101,7 +101,6 @@ namespace zldsp::fft {
 
         /**
          * perform backward CFFT from mutable SoA input to AoS output
-         * @note Braced inputs such as {re, im} select the ConstSoA overload.
          * @param in_buffer
          * @param out_buffer
          */
@@ -120,7 +119,6 @@ namespace zldsp::fft {
 
         /**
          * perform forward CFFT from mutable SoA input to SoA output
-         * @note Braced inputs such as {re, im} select the ConstSoA overload.
          * @param in_buffer
          * @param out_buffer
          */
@@ -139,7 +137,6 @@ namespace zldsp::fft {
 
         /**
          * perform backward CFFT from mutable SoA input to SoA output
-         * @note Braced inputs such as {re, im} select the ConstSoA overload.
          * @param in_buffer
          * @param out_buffer
          */

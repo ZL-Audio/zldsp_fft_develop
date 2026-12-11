@@ -35,7 +35,7 @@ namespace zldsp_fft_example {
         virtual void backward(ConstSoA<F> input, Complex<F>* output) noexcept = 0;
         virtual void backward(ConstSoA<F> input, SoA<F> output) noexcept = 0;
 
-        // For {re, im}, the compiler cannot deduce the auto parameter and selects the ConstSoA overload.
+        // Constrained auto accepts mutable SoA while keeping braced {re, im} on ConstSoA.
         void forward(std::same_as<SoA<F>> auto input, Complex<F>* output) noexcept {
             forward(ConstSoA<F>{input[0], input[1]}, output);
         }
@@ -69,7 +69,6 @@ namespace zldsp_fft_example {
         virtual void convolve(const F* input, ConstSoA<F> spectrum, F* output) noexcept = 0;
         virtual void convolve(const F* input, const F* spectrum, F* output) noexcept = 0;
 
-        // For {re, im}, the compiler cannot deduce the auto parameter and selects the ConstSoA overload.
         void backward(std::same_as<SoA<F>> auto input, F* output) noexcept {
             backward(ConstSoA<F>{input[0], input[1]}, output);
         }
@@ -97,7 +96,6 @@ namespace zldsp_fft_example {
         virtual void backward(ConstSoA<F> input, Complex<F>* output, std::span<F> scratch) const noexcept = 0;
         virtual void backward(ConstSoA<F> input, SoA<F> output, std::span<F> scratch) const noexcept = 0;
 
-        // For {re, im}, the compiler cannot deduce the auto parameter and selects the ConstSoA overload.
         void forward(std::same_as<SoA<F>> auto input, Complex<F>* output, std::span<F> scratch) const noexcept {
             forward(ConstSoA<F>{input[0], input[1]}, output, scratch);
         }
@@ -137,7 +135,6 @@ namespace zldsp_fft_example {
                               std::span<F> scratch) const noexcept = 0;
         virtual void convolve(const F* input, const F* spectrum, F* output, std::span<F> scratch) const noexcept = 0;
 
-        // For {re, im}, the compiler cannot deduce the auto parameter and selects the ConstSoA overload.
         void backward(std::same_as<SoA<F>> auto input, F* output, std::span<F> scratch) const noexcept {
             backward(ConstSoA<F>{input[0], input[1]}, output, scratch);
         }

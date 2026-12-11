@@ -73,11 +73,11 @@ namespace zldsp::fft {
 
         /**
          * perform backward RFFT from mutable SoA input to real output
-         * @note Braced inputs such as {re, im} select the ConstSoA overload.
          * @param in_buffer
          * @param out_buffer
          */
         void backward(std::same_as<SoA> auto in_buffer, F* out_buffer) noexcept {
+            // constrained auto keeps braced {re, im} resolving to ConstSoA
             backward(ConstSoA{in_buffer[0], in_buffer[1]}, out_buffer);
         }
 

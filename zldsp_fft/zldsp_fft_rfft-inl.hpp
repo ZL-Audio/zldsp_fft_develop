@@ -171,12 +171,12 @@ namespace zldsp::fft::HWY_NAMESPACE {
 
         /**
          * perform backward RFFT from mutable SoA input to real output
-         * @note Braced inputs such as {re, im} select the ConstSoA overload.
          * @param in_buffer
          * @param out_buffer
          * @param scratch caller-provided workspace as documented on RFFTPlan
          */
         void backward(std::same_as<SoA> auto in_buffer, F* out_buffer, std::span<F> scratch) const noexcept {
+            // constrained auto keeps braced {re, im} resolving to ConstSoA
             backward(ConstSoA{in_buffer[0], in_buffer[1]}, out_buffer, scratch);
         }
 
@@ -457,7 +457,6 @@ namespace zldsp::fft::HWY_NAMESPACE {
 
         /**
          * perform backward RFFT from mutable SoA input to real output
-         * @note Braced inputs such as {re, im} select the ConstSoA overload.
          * @param in_buffer
          * @param out_buffer
          */
