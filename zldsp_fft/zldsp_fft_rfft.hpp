@@ -2,6 +2,7 @@
 
 #include <array>
 #include <complex>
+#include <concepts>
 #include <cstddef>
 
 #include "zldsp_fft_rfft-inl.hpp"
@@ -17,6 +18,8 @@ namespace zldsp::fft {
     template <typename F>
     class RFFT {
         using Complex = std::complex<F>;
+        using SoA = std::array<F*, 2>;
+        using ConstSoA = std::array<const F*, 2>;
 
         HWY_STATIC_NAMESPACE::RFFT<F> impl_;
 
@@ -46,7 +49,7 @@ namespace zldsp::fft {
          * @param in_buffer
          * @param out_buffer
          */
-        void forward(const F* in_buffer, std::array<F*, 2> out_buffer) noexcept {
+        void forward(const F* in_buffer, SoA out_buffer) noexcept {
             impl_.forward(in_buffer, out_buffer);
         }
 
@@ -64,8 +67,18 @@ namespace zldsp::fft {
          * @param in_buffer
          * @param out_buffer
          */
-        void backward(std::array<const F*, 2> in_buffer, F* out_buffer) noexcept {
+        void backward(ConstSoA in_buffer, F* out_buffer) noexcept {
             impl_.backward(in_buffer, out_buffer);
+        }
+
+        /**
+         * perform backward RFFT from mutable SoA input to real output
+         * @note Braced inputs such as {re, im} select the ConstSoA overload.
+         * @param in_buffer
+         * @param out_buffer
+         */
+        void backward(std::same_as<SoA> auto in_buffer, F* out_buffer) noexcept {
+            backward(ConstSoA{in_buffer[0], in_buffer[1]}, out_buffer);
         }
 
         /**
@@ -93,7 +106,7 @@ namespace zldsp::fft {
          * @param spectrum
          * @param out_buffer
          */
-        void convolve(const F* in_buffer, std::array<const F*, 2> spectrum, F* out_buffer) noexcept {
+        void convolve(const F* in_buffer, ConstSoA spectrum, F* out_buffer) noexcept {
             impl_.convolve(in_buffer, spectrum, out_buffer);
         }
 

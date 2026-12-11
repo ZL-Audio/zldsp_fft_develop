@@ -7,6 +7,7 @@
 
 #include <array>
 #include <complex>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -41,6 +42,8 @@ namespace zldsp::fft::HWY_NAMESPACE {
                       "zldsp::fft requires a 128-bit or 256-bit Highway target");
 
         using Complex = std::complex<F>;
+        using SoA = std::array<F*, 2>;
+        using ConstSoA = std::array<const F*, 2>;
 
         /**
          * real and imaginary offsets of a SoA buffer inside the scratch, in F elements
@@ -142,7 +145,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param out_buffer
          * @param scratch caller-provided workspace as documented on RFFTPlan
          */
-        void forward(const F* in_buffer, std::array<F*, 2> out_buffer, std::span<F> scratch) const noexcept {
+        void forward(const F* in_buffer, SoA out_buffer, std::span<F> scratch) const noexcept {
             execute_forward(in_buffer, common::make_soa(out_buffer), scratch);
         }
 
@@ -162,8 +165,19 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param out_buffer
          * @param scratch caller-provided workspace as documented on RFFTPlan
          */
-        void backward(std::array<const F*, 2> in_buffer, F* out_buffer, std::span<F> scratch) const noexcept {
+        void backward(ConstSoA in_buffer, F* out_buffer, std::span<F> scratch) const noexcept {
             execute_backward(common::make_soa(in_buffer), out_buffer, scratch);
+        }
+
+        /**
+         * perform backward RFFT from mutable SoA input to real output
+         * @note Braced inputs such as {re, im} select the ConstSoA overload.
+         * @param in_buffer
+         * @param out_buffer
+         * @param scratch caller-provided workspace as documented on RFFTPlan
+         */
+        void backward(std::same_as<SoA> auto in_buffer, F* out_buffer, std::span<F> scratch) const noexcept {
+            backward(ConstSoA{in_buffer[0], in_buffer[1]}, out_buffer, scratch);
         }
 
         /**
@@ -194,8 +208,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param out_buffer
          * @param scratch caller-provided workspace as documented on RFFTPlan
          */
-        void convolve(const F* in_buffer, std::array<const F*, 2> spectrum, F* out_buffer,
-                      std::span<F> scratch) const noexcept {
+        void convolve(const F* in_buffer, ConstSoA spectrum, F* out_buffer, std::span<F> scratch) const noexcept {
             execute_convolve(in_buffer, common::make_soa(spectrum), out_buffer, scratch);
         }
 
@@ -377,6 +390,8 @@ namespace zldsp::fft::HWY_NAMESPACE {
     template <typename F>
     class RFFT {
         using Complex = std::complex<F>;
+        using SoA = std::array<F*, 2>;
+        using ConstSoA = std::array<const F*, 2>;
 
     private:
         RFFTPlan<F> plan_;
@@ -418,7 +433,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param in_buffer
          * @param out_buffer
          */
-        void forward(const F* in_buffer, std::array<F*, 2> out_buffer) noexcept {
+        void forward(const F* in_buffer, SoA out_buffer) noexcept {
             plan_.forward(in_buffer, out_buffer, get_scratch());
         }
 
@@ -436,8 +451,18 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param in_buffer
          * @param out_buffer
          */
-        void backward(std::array<const F*, 2> in_buffer, F* out_buffer) noexcept {
+        void backward(ConstSoA in_buffer, F* out_buffer) noexcept {
             plan_.backward(in_buffer, out_buffer, get_scratch());
+        }
+
+        /**
+         * perform backward RFFT from mutable SoA input to real output
+         * @note Braced inputs such as {re, im} select the ConstSoA overload.
+         * @param in_buffer
+         * @param out_buffer
+         */
+        void backward(std::same_as<SoA> auto in_buffer, F* out_buffer) noexcept {
+            backward(ConstSoA{in_buffer[0], in_buffer[1]}, out_buffer);
         }
 
         /**
@@ -465,7 +490,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param spectrum
          * @param out_buffer
          */
-        void convolve(const F* in_buffer, std::array<const F*, 2> spectrum, F* out_buffer) noexcept {
+        void convolve(const F* in_buffer, ConstSoA spectrum, F* out_buffer) noexcept {
             plan_.convolve(in_buffer, spectrum, out_buffer, get_scratch());
         }
 

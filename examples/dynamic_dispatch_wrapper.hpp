@@ -2,6 +2,7 @@
 
 #include <array>
 #include <complex>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -33,6 +34,23 @@ namespace zldsp_fft_example {
         virtual void backward(const Complex<F>* input, SoA<F> output) noexcept = 0;
         virtual void backward(ConstSoA<F> input, Complex<F>* output) noexcept = 0;
         virtual void backward(ConstSoA<F> input, SoA<F> output) noexcept = 0;
+
+        // For {re, im}, the compiler cannot deduce the auto parameter and selects the ConstSoA overload.
+        void forward(std::same_as<SoA<F>> auto input, Complex<F>* output) noexcept {
+            forward(ConstSoA<F>{input[0], input[1]}, output);
+        }
+
+        void forward(std::same_as<SoA<F>> auto input, SoA<F> output) noexcept {
+            forward(ConstSoA<F>{input[0], input[1]}, output);
+        }
+
+        void backward(std::same_as<SoA<F>> auto input, Complex<F>* output) noexcept {
+            backward(ConstSoA<F>{input[0], input[1]}, output);
+        }
+
+        void backward(std::same_as<SoA<F>> auto input, SoA<F> output) noexcept {
+            backward(ConstSoA<F>{input[0], input[1]}, output);
+        }
     };
 
     template <typename F>
@@ -50,6 +68,11 @@ namespace zldsp_fft_example {
         virtual void convolve(const F* input, const Complex<F>* spectrum, F* output) noexcept = 0;
         virtual void convolve(const F* input, ConstSoA<F> spectrum, F* output) noexcept = 0;
         virtual void convolve(const F* input, const F* spectrum, F* output) noexcept = 0;
+
+        // For {re, im}, the compiler cannot deduce the auto parameter and selects the ConstSoA overload.
+        void backward(std::same_as<SoA<F>> auto input, F* output) noexcept {
+            backward(ConstSoA<F>{input[0], input[1]}, output);
+        }
     };
 
     // When get_scratch_size() is nonzero, pass at least that many elements aligned to
@@ -73,6 +96,23 @@ namespace zldsp_fft_example {
         virtual void backward(const Complex<F>* input, SoA<F> output, std::span<F> scratch) const noexcept = 0;
         virtual void backward(ConstSoA<F> input, Complex<F>* output, std::span<F> scratch) const noexcept = 0;
         virtual void backward(ConstSoA<F> input, SoA<F> output, std::span<F> scratch) const noexcept = 0;
+
+        // For {re, im}, the compiler cannot deduce the auto parameter and selects the ConstSoA overload.
+        void forward(std::same_as<SoA<F>> auto input, Complex<F>* output, std::span<F> scratch) const noexcept {
+            forward(ConstSoA<F>{input[0], input[1]}, output, scratch);
+        }
+
+        void forward(std::same_as<SoA<F>> auto input, SoA<F> output, std::span<F> scratch) const noexcept {
+            forward(ConstSoA<F>{input[0], input[1]}, output, scratch);
+        }
+
+        void backward(std::same_as<SoA<F>> auto input, Complex<F>* output, std::span<F> scratch) const noexcept {
+            backward(ConstSoA<F>{input[0], input[1]}, output, scratch);
+        }
+
+        void backward(std::same_as<SoA<F>> auto input, SoA<F> output, std::span<F> scratch) const noexcept {
+            backward(ConstSoA<F>{input[0], input[1]}, output, scratch);
+        }
     };
 
     // The same scratch and buffer requirements apply to real transforms.
@@ -96,6 +136,11 @@ namespace zldsp_fft_example {
         virtual void convolve(const F* input, ConstSoA<F> spectrum, F* output,
                               std::span<F> scratch) const noexcept = 0;
         virtual void convolve(const F* input, const F* spectrum, F* output, std::span<F> scratch) const noexcept = 0;
+
+        // For {re, im}, the compiler cannot deduce the auto parameter and selects the ConstSoA overload.
+        void backward(std::same_as<SoA<F>> auto input, F* output, std::span<F> scratch) const noexcept {
+            backward(ConstSoA<F>{input[0], input[1]}, output, scratch);
+        }
     };
 
     namespace detail {

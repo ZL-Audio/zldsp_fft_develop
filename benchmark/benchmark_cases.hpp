@@ -84,11 +84,6 @@ namespace zlbenchmark {
             if constexpr (SoA) return std::array<const F*, 2>{re_.data(), im_.data()};
             else return aos_.data();
         }
-        // Transforms take SoA inputs as std::array<const F*, 2>; AoS inputs stay mutable for other libraries.
-        auto input() {
-            if constexpr (SoA) return std::array<const F*, 2>{re_.data(), im_.data()};
-            else return aos_.data();
-        }
         size_t size() const { return SoA ? re_.size() : aos_.size(); }
         C operator[](size_t i) const {
             if constexpr (SoA) return C(re_[i], im_[i]);
@@ -154,8 +149,8 @@ namespace zlbenchmark {
         }
         void reset() { in.assign(original); }
         void execute() {
-            if constexpr (Backward) fft.backward(in.input(), out.data());
-            else fft.forward(in.input(), out.data());
+            if constexpr (Backward) fft.backward(in.data(), out.data());
+            else fft.forward(in.data(), out.data());
         }
         bool input_unchanged() const {
             for (size_t i = 0; i < in.size(); ++i) if (in[i] != original[i]) return false;
@@ -193,7 +188,7 @@ namespace zlbenchmark {
         }
         void execute() {
             if constexpr (Magnitude) fft.forward_sqr_mag(time.data(), power.data());
-            else if constexpr (Backward) fft.backward(spectrum.input(), time.data());
+            else if constexpr (Backward) fft.backward(spectrum.data(), time.data());
             else fft.forward(time.data(), spectrum.data());
         }
         bool input_unchanged() const {
@@ -319,7 +314,7 @@ namespace zlbenchmark {
                                       r * kernel[k].imag() + i * kernel[k].real());
                     }
                 }
-                fft.backward(work.input(), output);
+                fft.backward(values, output);
             }
         }
         void execute() { execute_to(out.data()); }

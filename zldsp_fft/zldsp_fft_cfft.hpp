@@ -2,6 +2,7 @@
 
 #include <array>
 #include <complex>
+#include <concepts>
 #include <cstddef>
 
 #include "zldsp_fft_cfft-inl.hpp"
@@ -17,6 +18,8 @@ namespace zldsp::fft {
     template <typename F>
     class CFFT {
         using Complex = std::complex<F>;
+        using SoA = std::array<F*, 2>;
+        using ConstSoA = std::array<const F*, 2>;
 
         HWY_STATIC_NAMESPACE::CFFT<F> impl_;
 
@@ -55,7 +58,7 @@ namespace zldsp::fft {
          * @param in_buffer
          * @param out_buffer
          */
-        void forward(const Complex* in_buffer, std::array<F*, 2> out_buffer) noexcept {
+        void forward(const Complex* in_buffer, SoA out_buffer) noexcept {
             impl_.forward(in_buffer, out_buffer);
         }
 
@@ -64,7 +67,7 @@ namespace zldsp::fft {
          * @param in_buffer
          * @param out_buffer
          */
-        void backward(const Complex* in_buffer, std::array<F*, 2> out_buffer) noexcept {
+        void backward(const Complex* in_buffer, SoA out_buffer) noexcept {
             impl_.backward(in_buffer, out_buffer);
         }
 
@@ -73,8 +76,18 @@ namespace zldsp::fft {
          * @param in_buffer
          * @param out_buffer
          */
-        void forward(std::array<const F*, 2> in_buffer, Complex* out_buffer) noexcept {
+        void forward(ConstSoA in_buffer, Complex* out_buffer) noexcept {
             impl_.forward(in_buffer, out_buffer);
+        }
+
+        /**
+         * perform forward CFFT from mutable SoA input to AoS output
+         * @note Braced inputs such as {re, im} select the ConstSoA overload.
+         * @param in_buffer
+         * @param out_buffer
+         */
+        void forward(std::same_as<SoA> auto in_buffer, Complex* out_buffer) noexcept {
+            forward(ConstSoA{in_buffer[0], in_buffer[1]}, out_buffer);
         }
 
         /**
@@ -82,8 +95,18 @@ namespace zldsp::fft {
          * @param in_buffer
          * @param out_buffer
          */
-        void backward(std::array<const F*, 2> in_buffer, Complex* out_buffer) noexcept {
+        void backward(ConstSoA in_buffer, Complex* out_buffer) noexcept {
             impl_.backward(in_buffer, out_buffer);
+        }
+
+        /**
+         * perform backward CFFT from mutable SoA input to AoS output
+         * @note Braced inputs such as {re, im} select the ConstSoA overload.
+         * @param in_buffer
+         * @param out_buffer
+         */
+        void backward(std::same_as<SoA> auto in_buffer, Complex* out_buffer) noexcept {
+            backward(ConstSoA{in_buffer[0], in_buffer[1]}, out_buffer);
         }
 
         /**
@@ -91,8 +114,18 @@ namespace zldsp::fft {
          * @param in_buffer
          * @param out_buffer
          */
-        void forward(std::array<const F*, 2> in_buffer, std::array<F*, 2> out_buffer) noexcept {
+        void forward(ConstSoA in_buffer, SoA out_buffer) noexcept {
             impl_.forward(in_buffer, out_buffer);
+        }
+
+        /**
+         * perform forward CFFT from mutable SoA input to SoA output
+         * @note Braced inputs such as {re, im} select the ConstSoA overload.
+         * @param in_buffer
+         * @param out_buffer
+         */
+        void forward(std::same_as<SoA> auto in_buffer, SoA out_buffer) noexcept {
+            forward(ConstSoA{in_buffer[0], in_buffer[1]}, out_buffer);
         }
 
         /**
@@ -100,8 +133,18 @@ namespace zldsp::fft {
          * @param in_buffer
          * @param out_buffer
          */
-        void backward(std::array<const F*, 2> in_buffer, std::array<F*, 2> out_buffer) noexcept {
+        void backward(ConstSoA in_buffer, SoA out_buffer) noexcept {
             impl_.backward(in_buffer, out_buffer);
+        }
+
+        /**
+         * perform backward CFFT from mutable SoA input to SoA output
+         * @note Braced inputs such as {re, im} select the ConstSoA overload.
+         * @param in_buffer
+         * @param out_buffer
+         */
+        void backward(std::same_as<SoA> auto in_buffer, SoA out_buffer) noexcept {
+            backward(ConstSoA{in_buffer[0], in_buffer[1]}, out_buffer);
         }
     };
 }
