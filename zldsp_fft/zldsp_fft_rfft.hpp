@@ -37,7 +37,7 @@ namespace zldsp::fft {
          * @param in_buffer
          * @param out_buffer
          */
-        void forward(F* in_buffer, Complex* out_buffer) noexcept {
+        void forward(const F* in_buffer, Complex* out_buffer) noexcept {
             impl_.forward(in_buffer, out_buffer);
         }
 
@@ -46,7 +46,7 @@ namespace zldsp::fft {
          * @param in_buffer
          * @param out_buffer
          */
-        void forward(F* in_buffer, std::array<F*, 2> out_buffer) noexcept {
+        void forward(const F* in_buffer, std::array<F*, 2> out_buffer) noexcept {
             impl_.forward(in_buffer, out_buffer);
         }
 
@@ -55,7 +55,7 @@ namespace zldsp::fft {
          * @param in_buffer
          * @param out_buffer
          */
-        void backward(Complex* in_buffer, F* out_buffer) noexcept {
+        void backward(const Complex* in_buffer, F* out_buffer) noexcept {
             impl_.backward(in_buffer, out_buffer);
         }
 
@@ -64,7 +64,7 @@ namespace zldsp::fft {
          * @param in_buffer
          * @param out_buffer
          */
-        void backward(std::array<F*, 2> in_buffer, F* out_buffer) noexcept {
+        void backward(std::array<const F*, 2> in_buffer, F* out_buffer) noexcept {
             impl_.backward(in_buffer, out_buffer);
         }
 
@@ -73,7 +73,7 @@ namespace zldsp::fft {
          * @param in_buffer
          * @param out_buffer
          */
-        void forward_sqr_mag(F* in_buffer, F* out_buffer) noexcept {
+        void forward_sqr_mag(const F* in_buffer, F* out_buffer) noexcept {
             impl_.forward_sqr_mag(in_buffer, out_buffer);
         }
 

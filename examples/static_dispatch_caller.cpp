@@ -18,14 +18,15 @@ void run_cfft(FFT& cfft, const std::size_t order, Scratch... scratch) {
     const std::size_t fft_size = std::size_t{1} << order;
     using Complex = std::complex<F>;
     using SoA = std::array<F*, 2>;
+    using ConstSoA = std::array<const F*, 2>;
 
-    std::vector<Complex> complex_input(fft_size, Complex{F{1}, F{0}});
+    const std::vector<Complex> complex_input(fft_size, Complex{F{1}, F{0}});
     std::vector<Complex> complex_output(fft_size);
-    std::vector<F> complex_input_real(fft_size, F{1});
-    std::vector<F> complex_input_imag(fft_size, F{0});
+    const std::vector<F> complex_input_real(fft_size, F{1});
+    const std::vector<F> complex_input_imag(fft_size, F{0});
     std::vector<F> complex_output_real(fft_size);
     std::vector<F> complex_output_imag(fft_size);
-    SoA complex_input_soa{complex_input_real.data(), complex_input_imag.data()};
+    const ConstSoA complex_input_soa{complex_input_real.data(), complex_input_imag.data()};
     SoA complex_output_soa{complex_output_real.data(), complex_output_imag.data()};
 
     // CFFT forward AoS to AoS
@@ -38,13 +39,13 @@ void run_cfft(FFT& cfft, const std::size_t order, Scratch... scratch) {
     cfft.forward(complex_input_soa, complex_output_soa, scratch...);
 
     // CFFT backward AoS to AoS
-    cfft.backward(complex_output.data(), complex_input.data(), scratch...);
+    cfft.backward(complex_input.data(), complex_output.data(), scratch...);
     // CFFT backward AoS to SoA
-    cfft.backward(complex_output.data(), complex_input_soa, scratch...);
+    cfft.backward(complex_input.data(), complex_output_soa, scratch...);
     // CFFT backward SoA to AoS
-    cfft.backward(complex_output_soa, complex_input.data(), scratch...);
+    cfft.backward(complex_input_soa, complex_output.data(), scratch...);
     // CFFT backward SoA to SoA
-    cfft.backward(complex_output_soa, complex_input_soa, scratch...);
+    cfft.backward(complex_input_soa, complex_output_soa, scratch...);
 }
 
 // runs every API of an RFFT, or of an RFFTPlan when given its scratch
@@ -53,8 +54,9 @@ void run_rfft(FFT& rfft, const std::size_t order, Scratch... scratch) {
     const std::size_t fft_size = std::size_t{1} << order;
     using Complex = std::complex<F>;
     using SoA = std::array<F*, 2>;
+    using ConstSoA = std::array<const F*, 2>;
 
-    std::vector<F> real_input(fft_size, F{1});
+    const std::vector<F> real_input(fft_size, F{1});
     std::vector<Complex> real_output(fft_size / 2 + 1);
     std::vector<F> real_output_real(fft_size / 2 + 1);
     std::vector<F> real_output_imag(fft_size / 2 + 1);
@@ -64,11 +66,6 @@ void run_rfft(FFT& rfft, const std::size_t order, Scratch... scratch) {
     rfft.forward(real_input.data(), real_output.data(), scratch...);
     // RFFT forward SoA
     rfft.forward(real_input.data(), real_output_soa, scratch...);
-
-    // RFFT backward AoS
-    rfft.backward(real_output.data(), real_input.data(), scratch...);
-    // RFFT backward SoA
-    rfft.backward(real_output_soa, real_input.data(), scratch...);
     // RFFT forward squared magnitude
     rfft.forward_sqr_mag(real_input.data(), real_output_real.data(), scratch...);
 
@@ -76,8 +73,12 @@ void run_rfft(FFT& rfft, const std::size_t order, Scratch... scratch) {
     const std::vector<Complex> kernel_aos(fft_size / 2 + 1, Complex{scale, F(0)});
     const std::vector<F> kernel_real(fft_size / 2 + 1, scale);
     const std::vector<F> kernel_imag(fft_size / 2 + 1, F(0));
-    const std::array<const F*, 2> kernel_soa{kernel_real.data(), kernel_imag.data()};
+    const ConstSoA kernel_soa{kernel_real.data(), kernel_imag.data()};
     std::vector<F> convolved(fft_size);
+    // RFFT backward AoS
+    rfft.backward(kernel_aos.data(), convolved.data(), scratch...);
+    // RFFT backward SoA
+    rfft.backward(kernel_soa, convolved.data(), scratch...);
     // RFFT convolve AoS
     rfft.convolve(real_input.data(), kernel_aos.data(), convolved.data(), scratch...);
     // RFFT convolve SoA
@@ -85,7 +86,7 @@ void run_rfft(FFT& rfft, const std::size_t order, Scratch... scratch) {
     // RFFT convolve real
     rfft.convolve(real_input.data(), kernel_real.data(), convolved.data(), scratch...);
     // RFFT convolve in-place
-    rfft.convolve(real_input.data(), kernel_real.data(), real_input.data(), scratch...);
+    rfft.convolve(convolved.data(), kernel_real.data(), convolved.data(), scratch...);
 }
 
 int main(const int argc, char** argv) {

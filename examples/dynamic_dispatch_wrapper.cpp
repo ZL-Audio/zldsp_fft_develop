@@ -22,35 +22,35 @@ namespace zldsp_fft_example::HWY_NAMESPACE {
             return HWY_TARGET;
         }
 
-        void forward(Complex<F>* input, Complex<F>* output) noexcept override {
+        void forward(const Complex<F>* input, Complex<F>* output) noexcept override {
             cfft_.forward(input, output);
         }
 
-        void forward(Complex<F>* input, SoA<F> output) noexcept override {
+        void forward(const Complex<F>* input, SoA<F> output) noexcept override {
             cfft_.forward(input, output);
         }
 
-        void forward(SoA<F> input, Complex<F>* output) noexcept override {
+        void forward(ConstSoA<F> input, Complex<F>* output) noexcept override {
             cfft_.forward(input, output);
         }
 
-        void forward(SoA<F> input, SoA<F> output) noexcept override {
+        void forward(ConstSoA<F> input, SoA<F> output) noexcept override {
             cfft_.forward(input, output);
         }
 
-        void backward(Complex<F>* input, Complex<F>* output) noexcept override {
+        void backward(const Complex<F>* input, Complex<F>* output) noexcept override {
             cfft_.backward(input, output);
         }
 
-        void backward(Complex<F>* input, SoA<F> output) noexcept override {
+        void backward(const Complex<F>* input, SoA<F> output) noexcept override {
             cfft_.backward(input, output);
         }
 
-        void backward(SoA<F> input, Complex<F>* output) noexcept override {
+        void backward(ConstSoA<F> input, Complex<F>* output) noexcept override {
             cfft_.backward(input, output);
         }
 
-        void backward(SoA<F> input, SoA<F> output) noexcept override {
+        void backward(ConstSoA<F> input, SoA<F> output) noexcept override {
             cfft_.backward(input, output);
         }
 
@@ -69,23 +69,23 @@ namespace zldsp_fft_example::HWY_NAMESPACE {
             return HWY_TARGET;
         }
 
-        void forward(F* input, Complex<F>* output) noexcept override {
+        void forward(const F* input, Complex<F>* output) noexcept override {
             rfft_.forward(input, output);
         }
 
-        void forward(F* input, SoA<F> output) noexcept override {
+        void forward(const F* input, SoA<F> output) noexcept override {
             rfft_.forward(input, output);
         }
 
-        void backward(Complex<F>* input, F* output) noexcept override {
+        void backward(const Complex<F>* input, F* output) noexcept override {
             rfft_.backward(input, output);
         }
 
-        void backward(SoA<F> input, F* output) noexcept override {
+        void backward(ConstSoA<F> input, F* output) noexcept override {
             rfft_.backward(input, output);
         }
 
-        void forward_sqr_mag(F* input, F* output) noexcept override {
+        void forward_sqr_mag(const F* input, F* output) noexcept override {
             rfft_.forward_sqr_mag(input, output);
         }
 
@@ -93,7 +93,7 @@ namespace zldsp_fft_example::HWY_NAMESPACE {
             rfft_.convolve(input, spectrum, output);
         }
 
-        void convolve(const F* input, std::array<const F*, 2> spectrum, F* output) noexcept override {
+        void convolve(const F* input, ConstSoA<F> spectrum, F* output) noexcept override {
             rfft_.convolve(input, spectrum, output);
         }
 
@@ -125,35 +125,35 @@ namespace zldsp_fft_example::HWY_NAMESPACE {
             return Plan::kScratchAlignment;
         }
 
-        void forward(Complex<F>* input, Complex<F>* output, std::span<F> scratch) const noexcept override {
+        void forward(const Complex<F>* input, Complex<F>* output, std::span<F> scratch) const noexcept override {
             plan_.forward(input, output, scratch);
         }
 
-        void forward(Complex<F>* input, SoA<F> output, std::span<F> scratch) const noexcept override {
+        void forward(const Complex<F>* input, SoA<F> output, std::span<F> scratch) const noexcept override {
             plan_.forward(input, output, scratch);
         }
 
-        void forward(SoA<F> input, Complex<F>* output, std::span<F> scratch) const noexcept override {
+        void forward(ConstSoA<F> input, Complex<F>* output, std::span<F> scratch) const noexcept override {
             plan_.forward(input, output, scratch);
         }
 
-        void forward(SoA<F> input, SoA<F> output, std::span<F> scratch) const noexcept override {
+        void forward(ConstSoA<F> input, SoA<F> output, std::span<F> scratch) const noexcept override {
             plan_.forward(input, output, scratch);
         }
 
-        void backward(Complex<F>* input, Complex<F>* output, std::span<F> scratch) const noexcept override {
+        void backward(const Complex<F>* input, Complex<F>* output, std::span<F> scratch) const noexcept override {
             plan_.backward(input, output, scratch);
         }
 
-        void backward(Complex<F>* input, SoA<F> output, std::span<F> scratch) const noexcept override {
+        void backward(const Complex<F>* input, SoA<F> output, std::span<F> scratch) const noexcept override {
             plan_.backward(input, output, scratch);
         }
 
-        void backward(SoA<F> input, Complex<F>* output, std::span<F> scratch) const noexcept override {
+        void backward(ConstSoA<F> input, Complex<F>* output, std::span<F> scratch) const noexcept override {
             plan_.backward(input, output, scratch);
         }
 
-        void backward(SoA<F> input, SoA<F> output, std::span<F> scratch) const noexcept override {
+        void backward(ConstSoA<F> input, SoA<F> output, std::span<F> scratch) const noexcept override {
             plan_.backward(input, output, scratch);
         }
 
@@ -181,23 +181,23 @@ namespace zldsp_fft_example::HWY_NAMESPACE {
             return Plan::kScratchAlignment;
         }
 
-        void forward(F* input, Complex<F>* output, std::span<F> scratch) const noexcept override {
+        void forward(const F* input, Complex<F>* output, std::span<F> scratch) const noexcept override {
             plan_.forward(input, output, scratch);
         }
 
-        void forward(F* input, SoA<F> output, std::span<F> scratch) const noexcept override {
+        void forward(const F* input, SoA<F> output, std::span<F> scratch) const noexcept override {
             plan_.forward(input, output, scratch);
         }
 
-        void backward(Complex<F>* input, F* output, std::span<F> scratch) const noexcept override {
+        void backward(const Complex<F>* input, F* output, std::span<F> scratch) const noexcept override {
             plan_.backward(input, output, scratch);
         }
 
-        void backward(SoA<F> input, F* output, std::span<F> scratch) const noexcept override {
+        void backward(ConstSoA<F> input, F* output, std::span<F> scratch) const noexcept override {
             plan_.backward(input, output, scratch);
         }
 
-        void forward_sqr_mag(F* input, F* output, std::span<F> scratch) const noexcept override {
+        void forward_sqr_mag(const F* input, F* output, std::span<F> scratch) const noexcept override {
             plan_.forward_sqr_mag(input, output, scratch);
         }
 
@@ -206,7 +206,7 @@ namespace zldsp_fft_example::HWY_NAMESPACE {
             plan_.convolve(input, spectrum, output, scratch);
         }
 
-        void convolve(const F* input, std::array<const F*, 2> spectrum, F* output,
+        void convolve(const F* input, ConstSoA<F> spectrum, F* output,
                       std::span<F> scratch) const noexcept override {
             plan_.convolve(input, spectrum, output, scratch);
         }
