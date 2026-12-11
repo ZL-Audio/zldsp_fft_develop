@@ -2,7 +2,7 @@
 
 Development, benchmarking, and analysis repository for `zldsp::fft`. To use the library in a project, see [zldsp_fft](https://github.com/ZL-Audio/zldsp_fft).
 
-## Usage
+## Benchmarking and Accuracy
 
 Requirements: `Clang` (`AppleClang 16+` or `LLVM/Clang 17+`), `CMake` (`3.25+`), and `Ninja`. On Windows, run from a Visual Studio developer shell.
 
@@ -70,15 +70,19 @@ Alternates `--current` (default `HEAD`) and `--previous` (default `HEAD^`) acros
 
 `zldsp`, `fftw3`, `fftw3_estimate`, `kfr`, `pffft`, `vdsp`, `ipp`, `armpl`, `armpl_estimate` (`fftw3` and `armpl` use `FFTW_MEASURE`; `*_estimate` use `FFTW_ESTIMATE`). Set `ARMPL_DIR` or `IPP_ROOT` for non-default installations.
 
-## Use `zldsp::fft` in another project
+## Using `zldsp::fft` in Another Project
 
-`zldsp::fft` is a C++20 header-only library built on Google Highway (`hwy`), supporting fixed-width 128-bit and 256-bit SIMD targets:
+`zldsp::fft` is a C++20 header-only library built on Google Highway (`hwy`), supporting fixed-width 128-bit and 256-bit SIMD targets on **Clang** (`clang++`, `AppleClang`, `clang-cl`), **GCC**, and **MSVC**. It offers two orthogonal choices:
 
-- **Static Dispatch**: Compile for a single fixed SIMD target (`zldsp::fft::CFFT<F>`, `zldsp::fft::RFFT<F>`) with direct calls.
-- **Caller-owned Dynamic Dispatch**: Compile multiple SIMD targets in a single translation unit via `<hwy/foreach_target.h>` and dispatch at plan creation. Recommended for **GCC and Clang** (`clang++` / `clang-cl`).
+- **Scratch ownership**:
+  - `CFFT<F>` / `RFFT<F>`: Own their scratch buffer; one instance transforms on one thread at a time.
+  - `CFFTPlan<F>` / `RFFTPlan<F>`: Read-only plans with `const` transform methods and caller-provided scratch; shareable across threads with the same layouts and bit-identical results.
+- **SIMD dispatch**:
+  - **Static dispatch**: Compile for a single fixed SIMD target with direct calls.
+  - **Dynamic dispatch**: Compile multiple SIMD targets in one wrapper translation unit via `<hwy/foreach_target.h>` and select the backend at plan creation (recommended for **GCC** and **Clang**).
 
 > [!IMPORTANT]
-> Twiddle initialization relies on scoped pragmas to preserve intermediate IEEE 754 rounding. On **Clang / AppleClang / `clang-cl`**, do not use plain `-ffp-contract=fast` (or `-ffast-math` / `/fp:fast` without override), which can fuse operations in the LLVM backend despite local pragmas; use `-ffp-contract=fast-honor-pragmas` (or `/clang:-ffp-contract=fast-honor-pragmas` on `clang-cl`) instead. See [`tools/twiddle/README.md`](https://github.com/ZL-Audio/zldsp_fft_develop/blob/main/tools/twiddle/README.md#compiler-settings) for details.
+> Twiddle initialization relies on scoped pragmas to preserve intermediate IEEE 754 rounding. On **Clang**, do not use plain `-ffp-contract=fast` (or `-ffast-math` / `/fp:fast` without override), which can fuse operations in the LLVM backend despite local pragmas; use `-ffp-contract=fast-honor-pragmas` (or `/clang:-ffp-contract=fast-honor-pragmas` on `clang-cl`) instead. See [`tools/twiddle/README.md`](https://github.com/ZL-Audio/zldsp_fft_develop/blob/main/tools/twiddle/README.md#compiler-settings) for details.
 
 ### Static Dispatch
 
@@ -88,70 +92,67 @@ Include [`zldsp_fft_cfft.hpp`](https://github.com/ZL-Audio/zldsp_fft_develop/blo
 target_compile_definitions(my_static_target PRIVATE HWY_COMPILE_ONLY_STATIC)
 ```
 
-| SIMD Target | GCC/Clang                         | MSVC             |
+| SIMD Target | GCC / Clang                       | MSVC             |
 | ----------- | --------------------------------- | ---------------- |
 | SSE2        | `-march=x86-64`                   | no flag required |
 | SSE4        | `-march=x86-64-v2 -maes -mpclmul` | not supported    |
 | AVX2        | `-march=x86-64-v3 -maes -mpclmul` | `/arch:AVX2`     |
 | NEON        | `-march=armv8-a+simd`             | `/arch:armv8.0`  |
 
-See [`static_dispatch_caller.cpp`](https://github.com/ZL-Audio/zldsp_fft_develop/blob/main/examples/static_dispatch_caller.cpp) for complete examples.
-
-### Caller-owned Dynamic Dispatch
-
-Re-include [`zldsp_fft_cfft-inl.hpp`](https://github.com/ZL-Audio/zldsp_fft_develop/blob/main/zldsp_fft/zldsp_fft_cfft-inl.hpp) and [`zldsp_fft_rfft-inl.hpp`](https://github.com/ZL-Audio/zldsp_fft_develop/blob/main/zldsp_fft/zldsp_fft_rfft-inl.hpp) with `<hwy/foreach_target.h>` in a wrapper translation unit to instantiate `zldsp::fft::HWY_NAMESPACE::CFFT<F>` / `RFFT<F>` per target and dispatch plan creation with `HWY_DYNAMIC_DISPATCH`.
-
-Because `zldsp::fft` only supports 128-bit and 256-bit fixed-width SIMD, you must define `HWY_DISABLED_TARGETS` to disable unsupported targets (such as AVX-512 or SVE) and compile for your oldest supported baseline (e.g., `-march=x86-64` for SSE2):
-
-```cmake
-target_compile_definitions(my_dynamic_target PRIVATE "HWY_DISABLED_TARGETS=~(HWY_SSE2|HWY_AVX2)")
-```
-
-See [`dynamic_dispatch_wrapper.hpp`](https://github.com/ZL-Audio/zldsp_fft_develop/blob/main/examples/dynamic_dispatch_wrapper.hpp), [`dynamic_dispatch_wrapper.cpp`](https://github.com/ZL-Audio/zldsp_fft_develop/blob/main/examples/dynamic_dispatch_wrapper.cpp), and [`dynamic_dispatch_caller.cpp`](https://github.com/ZL-Audio/zldsp_fft_develop/blob/main/examples/dynamic_dispatch_caller.cpp).
-
-> [!IMPORTANT]
-> MSVC **may** cause **severe performance degradation** when the dispatch target is AVX2 and the baseline is SSE2. Please benchmark the throughput before using or use `clang-cl` instead.
-
-### Shared Plans and Caller-provided Scratch
-
-`CFFT` and `RFFT` own their scratch, so one instance transforms on one thread at a time. `CFFTPlan` and `RFFTPlan` share twiddles and stage tables through `const` transform methods. Each concurrent transform needs separate scratch and writable buffers.
-
 ```cpp
 #include <hwy/aligned_allocator.h>
+#include "zldsp_fft_rfft.hpp"
 
+// Scratch-owning single-thread API
+zldsp::fft::RFFT<float> rfft(order);
+rfft.forward(input, output);
+
+// Shared read-only plan with caller-provided scratch
 const zldsp::fft::RFFTPlan<float> plan(order);
 hwy::AlignedVector<float> scratch(plan.get_scratch_size());
 plan.forward(input, output, scratch);
 ```
 
-`hwy::AlignedVector<F>` provides the required alignment. `get_scratch_size()` returns the minimum
-number of `F` elements and can depend on the SIMD target and runtime cache sizes. For other storage,
-use `Plan::kScratchAlignment` when the size is nonzero. The caller must keep the entire scratch span
-disjoint from input, output, and any convolution spectrum. Those ranges can be separate slices of one
-allocation. In-place transforms can share input and output under the same scratch rule. Pass an empty
-span when the plan needs zero scratch. Debug builds check scratch size and alignment.
+See [`static_dispatch_caller.cpp`](https://github.com/ZL-Audio/zldsp_fft_develop/blob/main/examples/static_dispatch_caller.cpp) for complete examples of `CFFT`, `RFFT`, `CFFTPlan`, and `RFFTPlan`.
 
-Scratch can live on the stack when the storage meets the plan's requirements. The plans support the same layouts as `CFFT` and `RFFT` and produce bit-identical results. See [`static_dispatch_caller.cpp`](https://github.com/ZL-Audio/zldsp_fft_develop/blob/main/examples/static_dispatch_caller.cpp) for aligned scratch allocation with both plans.
+### Dynamic Dispatch
 
-For caller-owned dynamic dispatch, use `zldsp_fft_example::prepare_cfft_plan<F>(order)` or
-`zldsp_fft_example::prepare_rfft_plan<F>(order)` from `dynamic_dispatch_wrapper.hpp`. Each factory
-selects the SIMD backend when it creates the const plan. The dynamic interface reports the required
-byte alignment through `get_scratch_alignment()`.
+Re-include [`zldsp_fft_cfft-inl.hpp`](https://github.com/ZL-Audio/zldsp_fft_develop/blob/main/zldsp_fft/zldsp_fft_cfft-inl.hpp) and [`zldsp_fft_rfft-inl.hpp`](https://github.com/ZL-Audio/zldsp_fft_develop/blob/main/zldsp_fft/zldsp_fft_rfft-inl.hpp) with `<hwy/foreach_target.h>` in a wrapper translation unit to instantiate `zldsp::fft::HWY_NAMESPACE::CFFT<F>` / `RFFT<F>` (and/or `CFFTPlan<F>` / `RFFTPlan<F>`) per target, then select the target at creation via `HWY_DYNAMIC_DISPATCH`.
+
+Because `zldsp::fft` only supports 128-bit and 256-bit fixed-width SIMD, define `HWY_DISABLED_TARGETS` to disable unsupported targets (such as AVX-512 or SVE) and compile for your oldest supported baseline (e.g., `-march=x86-64` for SSE2):
+
+```cmake
+target_compile_definitions(my_dynamic_target PRIVATE "HWY_DISABLED_TARGETS=~(HWY_SSE2|HWY_AVX2)")
+```
 
 ```cpp
-const auto plan = zldsp_fft_example::prepare_cfft_plan<float>(order);
+#include <hwy/aligned_allocator.h>
+#include "dynamic_dispatch_wrapper.hpp"
 
-// Allocate once per worker and reuse for sequential transforms.
+// Scratch-owning single-thread API
+auto cfft = zldsp_fft_example::prepare_cfft<float>(order);
+cfft->forward(input, output);
+
+// Shared read-only plan with caller-provided scratch
+const auto plan = zldsp_fft_example::prepare_cfft_plan<float>(order);
 hwy::AlignedVector<float> scratch(plan->get_scratch_size());
 plan->forward(input, output, scratch);
 ```
 
-For a per-worker slab, align the base and pad each worker's byte stride to the same alignment. With
-`bytes = get_scratch_size() * sizeof(F)` and `alignment` as an integer byte count, use a stride of
-`((bytes + alignment - 1) / alignment) * alignment`. Each worker passes a span of `get_scratch_size()`
-elements at its own offset.
+See [`dynamic_dispatch_wrapper.hpp`](https://github.com/ZL-Audio/zldsp_fft_develop/blob/main/examples/dynamic_dispatch_wrapper.hpp), [`dynamic_dispatch_wrapper.cpp`](https://github.com/ZL-Audio/zldsp_fft_develop/blob/main/examples/dynamic_dispatch_wrapper.cpp), and [`dynamic_dispatch_caller.cpp`](https://github.com/ZL-Audio/zldsp_fft_develop/blob/main/examples/dynamic_dispatch_caller.cpp) for complete wrappers covering both scratch-owning transforms and shared plans.
 
-See [`dynamic_dispatch_caller.cpp`](https://github.com/ZL-Audio/zldsp_fft_develop/blob/main/examples/dynamic_dispatch_caller.cpp) for both runtime-dispatched plans and their scratch-owning counterparts.
+> [!IMPORTANT]
+> MSVC **may** cause **severe performance degradation** when the dispatch target is AVX2 and the baseline is SSE2. Benchmark throughput before using MSVC dynamic dispatch, or use `clang-cl` instead.
+
+### Shared Plans and Scratch Requirements
+
+`CFFTPlan` and `RFFTPlan` share twiddle and stage tables safely across concurrent `const` calls as long as each transform uses its own scratch and writable output buffers:
+
+- **Size**: `get_scratch_size()` returns the minimum number of `F` elements and can depend on the SIMD target and runtime cache sizes. Pass an empty span when `get_scratch_size()` is `0`.
+- **Alignment**: `hwy::AlignedVector<F>` satisfies alignment automatically. For custom or stack storage, align the buffer to `Plan::kScratchAlignment` bytes (or `plan->get_scratch_alignment()` in the dynamic interface) whenever the scratch size is nonzero.
+- **Disjointness**: The entire scratch span must be disjoint from input, output, and any convolution spectrum (separate slices of one allocation are valid). In-place transforms may share input and output under the same scratch rule.
+- **Per-worker slab**: Align the slab base to `alignment` bytes and pad each worker's byte stride to `((bytes + alignment - 1) / alignment) * alignment`, where `bytes = get_scratch_size() * sizeof(F)`. Each worker passes a span of `get_scratch_size()` elements at its offset.
+- **Debug checks**: Debug builds validate scratch size and alignment via assertions.
 
 ## License
 
