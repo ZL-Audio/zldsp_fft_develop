@@ -31,18 +31,18 @@ void run_cfft(FFT& cfft, const std::size_t order, Scratch... scratch) {
     // CFFT forward AoS to SoA
     cfft.forward(complex_input.data(), complex_output_soa, scratch...);
     // CFFT forward SoA to AoS
-    cfft.forward(complex_input_soa, complex_output.data(), scratch...);
+    cfft.forward({complex_input_real.data(), complex_input_imag.data()}, complex_output.data(), scratch...);
     // CFFT forward SoA to SoA
-    cfft.forward(complex_input_soa, complex_output_soa, scratch...);
+    cfft.forward({complex_input_real.data(), complex_input_imag.data()}, complex_output_soa, scratch...);
 
     // CFFT backward AoS to AoS
     cfft.backward(complex_output.data(), complex_input.data(), scratch...);
     // CFFT backward AoS to SoA
     cfft.backward(complex_output.data(), complex_input_soa, scratch...);
     // CFFT backward SoA to AoS
-    cfft.backward(complex_output_soa, complex_input.data(), scratch...);
+    cfft.backward({complex_output_real.data(), complex_output_imag.data()}, complex_input.data(), scratch...);
     // CFFT backward SoA to SoA
-    cfft.backward(complex_output_soa, complex_input_soa, scratch...);
+    cfft.backward({complex_output_real.data(), complex_output_imag.data()}, complex_input_soa, scratch...);
 }
 
 template <typename F, typename FFT, typename... Scratch>
@@ -65,7 +65,7 @@ void run_rfft(FFT& rfft, const std::size_t order, Scratch... scratch) {
     // RFFT backward AoS
     rfft.backward(real_output.data(), real_input.data(), scratch...);
     // RFFT backward SoA
-    rfft.backward(real_output_soa, real_input.data(), scratch...);
+    rfft.backward({real_output_real.data(), real_output_imag.data()}, real_input.data(), scratch...);
     // RFFT forward squared magnitude
     rfft.forward_sqr_mag(real_input.data(), real_output_real.data(), scratch...);
 

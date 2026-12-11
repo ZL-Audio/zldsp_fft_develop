@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <hwy/highway.h>
 
 #include "benchmark_include.hpp"
@@ -103,6 +104,18 @@ namespace zlbenchmark {
         }
     };
 
+    // zldsp takes read-only inputs; other libraries, and the older revisions the
+    // comparison harness builds, take mutable ones.
+    template <typename FFT>
+    concept ReadOnlyInputs = requires(FFT& fft, const C* in, C* out) { fft.backward(in, out); } ||
+                             requires(FFT& fft, const C* in, F* out) { fft.backward(in, out); };
+
+    template <typename FFT, typename Buffer>
+    auto input_data(Buffer& buffer) {
+        if constexpr (ReadOnlyInputs<FFT>) return std::as_const(buffer).data();
+        else return buffer.data();
+    }
+
 #ifdef ZLB_ALL_APIS
     // Adapt a plan to the accuracy cases, filling scratch with NaNs before each transform.
     template <typename Plan>
@@ -149,8 +162,8 @@ namespace zlbenchmark {
         }
         void reset() { in.assign(original); }
         void execute() {
-            if constexpr (Backward) fft.backward(in.data(), out.data());
-            else fft.forward(in.data(), out.data());
+            if constexpr (Backward) fft.backward(input_data<FFT>(in), out.data());
+            else fft.forward(input_data<FFT>(in), out.data());
         }
         bool input_unchanged() const {
             for (size_t i = 0; i < in.size(); ++i) if (in[i] != original[i]) return false;
@@ -187,9 +200,9 @@ namespace zlbenchmark {
             else for (size_t i = 0; i < time.size(); ++i) time[i] = original[i].real();
         }
         void execute() {
-            if constexpr (Magnitude) fft.forward_sqr_mag(time.data(), power.data());
-            else if constexpr (Backward) fft.backward(spectrum.data(), time.data());
-            else fft.forward(time.data(), spectrum.data());
+            if constexpr (Magnitude) fft.forward_sqr_mag(input_data<FFT>(time), power.data());
+            else if constexpr (Backward) fft.backward(input_data<FFT>(spectrum), time.data());
+            else fft.forward(input_data<FFT>(time), spectrum.data());
         }
         bool input_unchanged() const {
             for (size_t i = 0; i < original.size(); ++i) {
@@ -267,7 +280,7 @@ namespace zlbenchmark {
                 namespace hn = hwy::HWY_STATIC_NAMESPACE;
                 auto values = work.data();
                 const auto kernel = kernel_data();
-                fft.forward(time.data(), values);
+                fft.forward(input_data<FFT>(time), values);
 
                 // Use the FFT's static SIMD target, with layout-specific memory access.
                 const hn::ScalableTag<F> d;
@@ -314,7 +327,7 @@ namespace zlbenchmark {
                                       r * kernel[k].imag() + i * kernel[k].real());
                     }
                 }
-                fft.backward(values, output);
+                fft.backward(input_data<FFT>(work), output);
             }
         }
         void execute() { execute_to(out.data()); }

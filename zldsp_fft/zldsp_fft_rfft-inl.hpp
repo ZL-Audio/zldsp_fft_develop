@@ -132,7 +132,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param out_buffer
          * @param scratch caller-provided workspace as documented on RFFTPlan
          */
-        void forward(F* in_buffer, Complex* out_buffer, std::span<F> scratch) const noexcept {
+        void forward(const F* in_buffer, Complex* out_buffer, std::span<F> scratch) const noexcept {
             execute_forward(in_buffer, common::make_aos(out_buffer), scratch);
         }
 
@@ -142,7 +142,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param out_buffer
          * @param scratch caller-provided workspace as documented on RFFTPlan
          */
-        void forward(F* in_buffer, std::array<F*, 2> out_buffer, std::span<F> scratch) const noexcept {
+        void forward(const F* in_buffer, std::array<F*, 2> out_buffer, std::span<F> scratch) const noexcept {
             execute_forward(in_buffer, common::make_soa(out_buffer), scratch);
         }
 
@@ -152,7 +152,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param out_buffer
          * @param scratch caller-provided workspace as documented on RFFTPlan
          */
-        void backward(Complex* in_buffer, F* out_buffer, std::span<F> scratch) const noexcept {
+        void backward(const Complex* in_buffer, F* out_buffer, std::span<F> scratch) const noexcept {
             execute_backward(common::make_aos(in_buffer), out_buffer, scratch);
         }
 
@@ -162,7 +162,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param out_buffer
          * @param scratch caller-provided workspace as documented on RFFTPlan
          */
-        void backward(std::array<F*, 2> in_buffer, F* out_buffer, std::span<F> scratch) const noexcept {
+        void backward(std::array<const F*, 2> in_buffer, F* out_buffer, std::span<F> scratch) const noexcept {
             execute_backward(common::make_soa(in_buffer), out_buffer, scratch);
         }
 
@@ -172,7 +172,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param out_buffer
          * @param scratch caller-provided workspace as documented on RFFTPlan
          */
-        void forward_sqr_mag(F* in_buffer, F* out_buffer, std::span<F> scratch) const noexcept {
+        void forward_sqr_mag(const F* in_buffer, F* out_buffer, std::span<F> scratch) const noexcept {
             execute_forward_sqr_mag(in_buffer, out_buffer, scratch);
         }
 
@@ -265,7 +265,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          */
         template <typename InPtr>
         [[nodiscard]] bool backward_input_overlaps_output(InPtr in, const F* out) const noexcept {
-            if constexpr (std::is_same_v<InPtr, common::SoAPtr<F>>) {
+            if constexpr (std::is_same_v<InPtr, common::SoAPtr<const F>>) {
                 return buffers_overlap(in.real, state_.cfft_size + 1, out, rfft_size_) ||
                        buffers_overlap(in.imag, state_.cfft_size + 1, out, rfft_size_);
             } else {
@@ -279,11 +279,10 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param out
          * @param scratch
          */
-        void execute_forward_sqr_mag(F* in, F* out, const std::span<F> scratch) const noexcept {
+        void execute_forward_sqr_mag(const F* in, F* out, const std::span<F> scratch) const noexcept {
             F* data = check_scratch(scratch);
             const auto forward_cfft_output = at(data, forward_cfft_output_);
-            common::execute_cfft<true>(state_, common::make_aos(reinterpret_cast<Complex*>(in)),
-                                       forward_cfft_output, data);
+            common::execute_cfft<true>(state_, common::AoSPtr<const F>{in}, forward_cfft_output, data);
             common::execute_rfft_forward_sqr_mag_post(forward_cfft_output, out,
                                                       state_.cfft_order, rfft_w_.get());
         }
@@ -317,7 +316,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param scratch
          */
         template <typename OutPtr>
-        void execute_forward(F* in, OutPtr out, const std::span<F> scratch) const noexcept {
+        void execute_forward(const F* in, OutPtr out, const std::span<F> scratch) const noexcept {
             F* data = check_scratch(scratch);
             if constexpr (std::is_same_v<OutPtr, common::SoAPtr<F>>) {
                 const size_t bins = state_.cfft_size + 1;
@@ -325,21 +324,20 @@ namespace zldsp::fft::HWY_NAMESPACE {
                     !buffers_overlap(in, rfft_size_, out.real, bins) &&
                     !buffers_overlap(in, rfft_size_, out.imag, bins) &&
                     !buffers_overlap(out.real, bins, out.imag, bins)) {
-                    common::execute_cfft<true>(state_, common::make_aos(reinterpret_cast<Complex*>(in)), out, data);
+                    common::execute_cfft<true>(state_, common::AoSPtr<const F>{in}, out, data);
                     common::execute_rfft_forward_post_inplace(out, state_.cfft_order, rfft_w_.get());
                     return;
                 }
             } else {
                 if (state_.num_macro_stages != 0 && reuse_outputs_ &&
                     !buffers_overlap(in, rfft_size_, out.interleaved, rfft_size_ + 2)) {
-                    common::execute_cfft<true>(state_, common::make_aos(reinterpret_cast<Complex*>(in)), out, data);
+                    common::execute_cfft<true>(state_, common::AoSPtr<const F>{in}, out, data);
                     common::execute_rfft_forward_post_inplace(out, state_.cfft_order, rfft_w_.get());
                     return;
                 }
             }
             const auto forward_cfft_output = at(data, forward_cfft_output_);
-            common::execute_cfft<true>(state_, common::make_aos(reinterpret_cast<Complex*>(in)),
-                                       forward_cfft_output, data);
+            common::execute_cfft<true>(state_, common::AoSPtr<const F>{in}, forward_cfft_output, data);
             common::execute_rfft_forward_post(forward_cfft_output, out,
                                               state_.cfft_order, rfft_w_.get());
         }
@@ -411,7 +409,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param in_buffer
          * @param out_buffer
          */
-        void forward(F* in_buffer, Complex* out_buffer) noexcept {
+        void forward(const F* in_buffer, Complex* out_buffer) noexcept {
             plan_.forward(in_buffer, out_buffer, get_scratch());
         }
 
@@ -420,7 +418,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param in_buffer
          * @param out_buffer
          */
-        void forward(F* in_buffer, std::array<F*, 2> out_buffer) noexcept {
+        void forward(const F* in_buffer, std::array<F*, 2> out_buffer) noexcept {
             plan_.forward(in_buffer, out_buffer, get_scratch());
         }
 
@@ -429,7 +427,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param in_buffer
          * @param out_buffer
          */
-        void backward(Complex* in_buffer, F* out_buffer) noexcept {
+        void backward(const Complex* in_buffer, F* out_buffer) noexcept {
             plan_.backward(in_buffer, out_buffer, get_scratch());
         }
 
@@ -438,7 +436,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param in_buffer
          * @param out_buffer
          */
-        void backward(std::array<F*, 2> in_buffer, F* out_buffer) noexcept {
+        void backward(std::array<const F*, 2> in_buffer, F* out_buffer) noexcept {
             plan_.backward(in_buffer, out_buffer, get_scratch());
         }
 
@@ -447,7 +445,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param in_buffer
          * @param out_buffer
          */
-        void forward_sqr_mag(F* in_buffer, F* out_buffer) noexcept {
+        void forward_sqr_mag(const F* in_buffer, F* out_buffer) noexcept {
             plan_.forward_sqr_mag(in_buffer, out_buffer, get_scratch());
         }
 
