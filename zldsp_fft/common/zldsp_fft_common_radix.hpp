@@ -35,7 +35,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * @param r3
      */
     template <bool paired = false, typename D, typename V>
-    HWY_INLINE void ZLDSP_FFT_VECTORCALL transpose_4x4(D d, V v0, V v1, V v2, V v3, V& r0, V& r1, V& r2, V& r3) noexcept {
+    HWY_INLINE void ZLDSP_FFT_VECTORCALL
+    transpose_4x4(D d, V v0, V v1, V v2, V v3, V& r0, V& r1, V& r2, V& r3) noexcept {
         static constexpr size_t lanes = hn::MaxLanes(d);
         static constexpr size_t vector_bytes = D{}.MaxBytes();
         static_assert(!paired || lanes == 8);
@@ -544,8 +545,6 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             const auto diff01 = hn::BitCast(d64, t2);
             const auto diff23 = hn::BitCast(d64, t3);
 
-            // The 64-bit interleaves collect bins 0-3 and 4-7 for butterflies t and t+4.
-            // Join matching halves to store one complete butterfly per vector.
             const auto sums0 = hn::BitCast(d, hn::InterleaveLower(d64, sum01, sum23));
             const auto diffs0 = hn::BitCast(d, hn::InterleaveLower(d64, diff01, diff23));
             hn::Store(hn::ConcatLowerLower(d, diffs0, sums0), d, out_shift + out_offset0);
@@ -560,6 +559,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
     /**
      * combine one radix-8 component and transpose it a frequency pair at a time
+     * @tparam local_aos input butterflies are ordered 0 1 4 5 | 2 3 6 7
      * @tparam D
      * @tparam F
      * @param d
@@ -574,7 +574,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * @param y13
      * @param component_offset
      */
-    template <typename D, typename F>
+    template <bool local_aos, typename D, typename F>
     HWY_INLINE void ZLDSP_FFT_VECTORCALL store_radix8_first_pass_component(D d, F* HWY_RESTRICT out_shift,
                                                                            hn::Vec<D> y00, hn::Vec<D> y01,
                                                                            hn::Vec<D> y02, hn::Vec<D> y03,
@@ -620,18 +620,21 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         V sum23_lo, sum23_hi, diff23_lo, diff23_hi;
         interleave_pair(y02, y03, y12, y13, sum23_lo, sum23_hi, diff23_lo, diff23_hi);
 
+        static constexpr size_t upper_half = (local_aos ? 4 : 8) * lanes;
+        static constexpr size_t second_pair = (local_aos ? 8 : 4) * lanes;
         store_radix8_transpose(d, out_shift,
                                sum01_lo, sum23_lo, diff01_lo, diff23_lo,
                                component_offset, component_offset + 2 * lanes,
-                               component_offset + 8 * lanes, component_offset + 10 * lanes);
+                               component_offset + upper_half, component_offset + upper_half + 2 * lanes);
         store_radix8_transpose(d, out_shift,
                                sum01_hi, sum23_hi, diff01_hi, diff23_hi,
-                               component_offset + 4 * lanes, component_offset + 6 * lanes,
+                               component_offset + second_pair, component_offset + second_pair + 2 * lanes,
                                component_offset + 12 * lanes, component_offset + 14 * lanes);
     }
 
     /**
      * perform a 256-bit radix-8 first pass using bounded scratch and streamed transposes
+     * @tparam local_aos keep the lane-local AoS unpack order until the stores
      * @tparam D
      * @tparam Load
      * @tparam F
@@ -646,7 +649,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * @param in_offset6
      * @param in_offset7
      */
-    template <typename D, typename Load, typename F>
+    template <bool local_aos = false, typename D, typename Load, typename F>
     HWY_INLINE void radix8_first_pass_low_live(D d, Load&& load, F* HWY_RESTRICT out_shift,
                                                const size_t in_offset1, const size_t in_offset2,
                                                const size_t in_offset3, const size_t in_offset4,
@@ -720,7 +723,6 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             return y;
         };
 
-        // On AVX2 float, do the rotations before the even butterfly occupies four more registers.
         static constexpr bool odd_first = HWY_TARGET == HWY_AVX2 && std::is_same_v<F, float>;
         auto first = odd_first ? compute_odd() : compute_even();
         HWY_ALIGN F first_imag[4 * lanes];
@@ -734,19 +736,19 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         const auto& even = odd_first ? second : first;
         const auto& odd = odd_first ? first : second;
 
-        store_radix8_first_pass_component(d, out_shift,
-                                          even.r0, even.r1, even.r2, even.r3,
-                                          odd.r0, odd.r1, odd.r2, odd.r3,
-                                          0);
+        store_radix8_first_pass_component<local_aos>(d, out_shift,
+                                                     even.r0, even.r1, even.r2, even.r3,
+                                                     odd.r0, odd.r1, odd.r2, odd.r3,
+                                                     0);
 
         first.i0 = hn::Load(d, first_imag);
         first.i1 = hn::Load(d, first_imag + lanes);
         first.i2 = hn::Load(d, first_imag + 2 * lanes);
         first.i3 = hn::Load(d, first_imag + 3 * lanes);
-        store_radix8_first_pass_component(d, out_shift,
-                                          even.i0, even.i1, even.i2, even.i3,
-                                          odd.i0, odd.i1, odd.i2, odd.i3,
-                                          lanes);
+        store_radix8_first_pass_component<local_aos>(d, out_shift,
+                                                     even.i0, even.i1, even.i2, even.i3,
+                                                     odd.i0, odd.i1, odd.i2, odd.i3,
+                                                     lanes);
     }
 
     /**
@@ -779,15 +781,27 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         HWY_ASSUME(eighth_n >= lanes);
         HWY_ASSUME((eighth_n % lanes) == 0);
         if constexpr (vector_bytes == 32) {
+            static constexpr bool local_aos = HWY_TARGET == HWY_AVX2 && is_forward &&
+                std::is_same_v<F, float> && std::is_same_v<Ptr, AoSPtr<const F>>;
             for (size_t j = 0; j < eighth_n; j += lanes) {
                 const Ptr in_shift = in.shift(Ptr::get_complex_offset(j));
                 auto load = [&](const size_t offset, auto& r, auto& i) HWY_ATTR {
-                    load_complex<is_forward>(d, in_shift.shift(offset), r, i);
+                    if constexpr (local_aos) {
+                        const auto* p = in_shift.interleaved + offset;
+                        const auto a = hn::LoadU(d, p);
+                        const auto b = hn::LoadU(d, p + lanes);
+                        const auto lo = hn::InterleaveLower(d, a, b);
+                        const auto hi = hn::InterleaveUpper(d, a, b);
+                        r = hn::InterleaveLower(d, lo, hi);
+                        i = hn::InterleaveUpper(d, lo, hi);
+                    } else {
+                        load_complex<is_forward>(d, in_shift.shift(offset), r, i);
+                    }
                 };
                 F* HWY_RESTRICT out_shift = out_aosoa + (j << 4);
-                radix8_first_pass_low_live(d, load, out_shift,
-                                           in_offset1, in_offset2, in_offset3, in_offset4,
-                                           in_offset5, in_offset6, in_offset7);
+                radix8_first_pass_low_live<local_aos>(d, load, out_shift,
+                                                      in_offset1, in_offset2, in_offset3, in_offset4,
+                                                      in_offset5, in_offset6, in_offset7);
             }
         } else {
             static constexpr F kInvSqrt2 = static_cast<F>(detail::twiddle::kInvSqrt2);
