@@ -309,6 +309,34 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     template <bool is_forward, typename D, typename F, typename OutPtr>
     HWY_INLINE void transpose_store_4x4_aos(D d, const F* HWY_RESTRICT in_r, const F* HWY_RESTRICT in_i, OutPtr out,
                                             const size_t in_stride, const size_t out_stride) noexcept {
+        if constexpr (HWY_TARGET == HWY_AVX2 && std::is_same_v<F, double>) {
+            static_assert(hn::MaxLanes(d) == 4);
+            const F* const real = is_forward ? in_r : in_i;
+            const F* const imag = is_forward ? in_i : in_r;
+            const size_t column_stride = OutPtr::get_complex_offset(out_stride);
+
+            const auto store_row_pair = [&](const size_t row) HWY_ATTR {
+                const auto r0 = hn::Load(d, real + row * in_stride);
+                const auto i0 = hn::Load(d, imag + row * in_stride);
+                const auto r1 = hn::Load(d, real + (row + 1) * in_stride);
+                const auto i1 = hn::Load(d, imag + (row + 1) * in_stride);
+
+                const auto even0 = hn::InterleaveLower(d, r0, i0);
+                const auto odd0 = hn::InterleaveUpper(d, r0, i0);
+                const auto even1 = hn::InterleaveLower(d, r1, i1);
+                const auto odd1 = hn::InterleaveUpper(d, r1, i1);
+
+                F* const dest = out.interleaved + OutPtr::get_complex_offset(row);
+                hn::StoreU(hn::ConcatLowerLower(d, even1, even0), d, dest);
+                hn::StoreU(hn::ConcatLowerLower(d, odd1, odd0), d, dest + column_stride);
+                hn::StoreU(hn::ConcatUpperUpper(d, even1, even0), d, dest + 2 * column_stride);
+                hn::StoreU(hn::ConcatUpperUpper(d, odd1, odd0), d, dest + 3 * column_stride);
+            };
+            store_row_pair(0);
+            store_row_pair(2);
+            return;
+        }
+
         const auto rr0 = hn::Load(d, in_r);
         const auto rr1 = hn::Load(d, in_r + in_stride);
         const auto rr2 = hn::Load(d, in_r + 2 * in_stride);
