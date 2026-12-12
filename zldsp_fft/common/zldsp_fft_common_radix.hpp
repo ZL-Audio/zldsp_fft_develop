@@ -789,6 +789,48 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                                                      lanes);
     }
 
+    template <typename D, typename F>
+    HWY_INLINE void ZLDSP_FFT_VECTORCALL
+    store_radix8_component_128(D d, F* HWY_RESTRICT out,
+                               hn::Vec<D> y00, hn::Vec<D> y01, hn::Vec<D> y02, hn::Vec<D> y03,
+                               hn::Vec<D> y10, hn::Vec<D> y11, hn::Vec<D> y12, hn::Vec<D> y13) noexcept {
+        static_assert(D{}.MaxBytes() == 16);
+        static constexpr size_t lanes = hn::MaxLanes(d);
+        using V = hn::Vec<D>;
+        const auto transpose_store = [&](F* base, const size_t stride, V v0, V v1, V v2, V v3) HWY_ATTR {
+            V r0, r1, r2, r3;
+            transpose_4x4(d, v0, v1, v2, v3, r0, r1, r2, r3);
+            hn::Store(r0, d, base);
+            hn::Store(r1, d, base + stride);
+            hn::Store(r2, d, base + 2 * stride);
+            hn::Store(r3, d, base + 3 * stride);
+        };
+
+        if constexpr (lanes == 4) {
+            const auto sum0 = hn::Add(y00, y10);
+            const auto sum1 = hn::Add(y01, y11);
+            const auto sum2 = hn::Add(y02, y12);
+            const auto sum3 = hn::Add(y03, y13);
+            const auto diff0 = hn::Sub(y00, y10);
+            const auto diff1 = hn::Sub(y01, y11);
+            const auto diff2 = hn::Sub(y02, y12);
+            const auto diff3 = hn::Sub(y03, y13);
+
+            transpose_store(out, 4 * lanes, sum0, sum1, sum2, sum3);
+            transpose_store(out + 2 * lanes, 4 * lanes, diff0, diff1, diff2, diff3);
+        } else {
+            const auto lower = [&](V a, V b) HWY_ATTR {
+                return hn::InterleaveLower(d, hn::Add(a, b), hn::Sub(a, b));
+            };
+            const auto upper = [&](V a, V b) HWY_ATTR {
+                return hn::InterleaveUpper(d, hn::Add(a, b), hn::Sub(a, b));
+            };
+            transpose_store(out, 2 * lanes, lower(y00, y10), lower(y01, y11), lower(y02, y12), lower(y03, y13));
+            transpose_store(out + 8 * lanes, 2 * lanes,
+                            upper(y00, y10), upper(y01, y11), upper(y02, y12), upper(y03, y13));
+        }
+    }
+
     /**
      * perform a Stockham DIT radix-8 first pass and convert data from AoS/SoA to AoSoA
      * @tparam is_forward
@@ -902,65 +944,10 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 }
 
                 F* HWY_RESTRICT out_shift = out_aosoa + (j << 4);
-                {
-                    const auto il_00 = hn::InterleaveLower(d, hn::Add(y00_r, y10_r), hn::Sub(y00_r, y10_r));
-                    const auto il_01 = hn::InterleaveLower(d, hn::Add(y01_r, y11_r), hn::Sub(y01_r, y11_r));
-                    const auto il_02 = hn::InterleaveLower(d, hn::Add(y02_r, y12_r), hn::Sub(y02_r, y12_r));
-                    const auto il_03 = hn::InterleaveLower(d, hn::Add(y03_r, y13_r), hn::Sub(y03_r, y13_r));
-
-                    hn::Vec<decltype(d)> r0, r1, r2, r3;
-                    transpose_4x4(d, il_00, il_01, il_02, il_03, r0, r1, r2, r3);
-
-                    hn::Store(r0, d, out_shift);
-                    hn::Store(r1, d, out_shift + 2 * lanes);
-                    hn::Store(r2, d, out_shift + 4 * lanes);
-                    hn::Store(r3, d, out_shift + 6 * lanes);
-                }
-
-                {
-                    const auto iu_00 = hn::InterleaveUpper(d, hn::Add(y00_r, y10_r), hn::Sub(y00_r, y10_r));
-                    const auto iu_01 = hn::InterleaveUpper(d, hn::Add(y01_r, y11_r), hn::Sub(y01_r, y11_r));
-                    const auto iu_02 = hn::InterleaveUpper(d, hn::Add(y02_r, y12_r), hn::Sub(y02_r, y12_r));
-                    const auto iu_03 = hn::InterleaveUpper(d, hn::Add(y03_r, y13_r), hn::Sub(y03_r, y13_r));
-
-                    hn::Vec<decltype(d)> r0, r1, r2, r3;
-                    transpose_4x4(d, iu_00, iu_01, iu_02, iu_03, r0, r1, r2, r3);
-
-                    hn::Store(r0, d, out_shift + 8 * lanes);
-                    hn::Store(r1, d, out_shift + 10 * lanes);
-                    hn::Store(r2, d, out_shift + 12 * lanes);
-                    hn::Store(r3, d, out_shift + 14 * lanes);
-                }
-
-                {
-                    const auto il_00 = hn::InterleaveLower(d, hn::Add(y00_i, y10_i), hn::Sub(y00_i, y10_i));
-                    const auto il_01 = hn::InterleaveLower(d, hn::Add(y01_i, y11_i), hn::Sub(y01_i, y11_i));
-                    const auto il_02 = hn::InterleaveLower(d, hn::Add(y02_i, y12_i), hn::Sub(y02_i, y12_i));
-                    const auto il_03 = hn::InterleaveLower(d, hn::Add(y03_i, y13_i), hn::Sub(y03_i, y13_i));
-
-                    hn::Vec<decltype(d)> i0, i1, i2, i3;
-                    transpose_4x4(d, il_00, il_01, il_02, il_03, i0, i1, i2, i3);
-
-                    hn::Store(i0, d, out_shift + lanes);
-                    hn::Store(i1, d, out_shift + 3 * lanes);
-                    hn::Store(i2, d, out_shift + 5 * lanes);
-                    hn::Store(i3, d, out_shift + 7 * lanes);
-                }
-
-                {
-                    const auto iu_00 = hn::InterleaveUpper(d, hn::Add(y00_i, y10_i), hn::Sub(y00_i, y10_i));
-                    const auto iu_01 = hn::InterleaveUpper(d, hn::Add(y01_i, y11_i), hn::Sub(y01_i, y11_i));
-                    const auto iu_02 = hn::InterleaveUpper(d, hn::Add(y02_i, y12_i), hn::Sub(y02_i, y12_i));
-                    const auto iu_03 = hn::InterleaveUpper(d, hn::Add(y03_i, y13_i), hn::Sub(y03_i, y13_i));
-
-                    hn::Vec<decltype(d)> i0, i1, i2, i3;
-                    transpose_4x4(d, iu_00, iu_01, iu_02, iu_03, i0, i1, i2, i3);
-
-                    hn::Store(i0, d, out_shift + 9 * lanes);
-                    hn::Store(i1, d, out_shift + 11 * lanes);
-                    hn::Store(i2, d, out_shift + 13 * lanes);
-                    hn::Store(i3, d, out_shift + 15 * lanes);
-                }
+                store_radix8_component_128(d, out_shift,
+                                           y00_r, y01_r, y02_r, y03_r, y10_r, y11_r, y12_r, y13_r);
+                store_radix8_component_128(d, out_shift + lanes,
+                                           y00_i, y01_i, y02_i, y03_i, y10_i, y11_i, y12_i, y13_i);
             }
         }
     }
@@ -1532,62 +1519,10 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                     y13_i = v3_i;
                 }
                 F* HWY_RESTRICT out_shift = out_aosoa + (j << 4);
-                {
-                    const auto il_00 = hn::InterleaveLower(d, hn::Add(y00_r, y10_r), hn::Sub(y00_r, y10_r));
-                    const auto il_01 = hn::InterleaveLower(d, hn::Add(y01_r, y11_r), hn::Sub(y01_r, y11_r));
-                    const auto il_02 = hn::InterleaveLower(d, hn::Add(y02_r, y12_r), hn::Sub(y02_r, y12_r));
-                    const auto il_03 = hn::InterleaveLower(d, hn::Add(y03_r, y13_r), hn::Sub(y03_r, y13_r));
-
-                    hn::Vec<decltype(d)> r0, r1, r2, r3;
-                    transpose_4x4(d, il_00, il_01, il_02, il_03, r0, r1, r2, r3);
-
-                    hn::Store(r0, d, out_shift);
-                    hn::Store(r1, d, out_shift + 2 * lanes);
-                    hn::Store(r2, d, out_shift + 4 * lanes);
-                    hn::Store(r3, d, out_shift + 6 * lanes);
-                }
-                {
-                    const auto iu_00 = hn::InterleaveUpper(d, hn::Add(y00_r, y10_r), hn::Sub(y00_r, y10_r));
-                    const auto iu_01 = hn::InterleaveUpper(d, hn::Add(y01_r, y11_r), hn::Sub(y01_r, y11_r));
-                    const auto iu_02 = hn::InterleaveUpper(d, hn::Add(y02_r, y12_r), hn::Sub(y02_r, y12_r));
-                    const auto iu_03 = hn::InterleaveUpper(d, hn::Add(y03_r, y13_r), hn::Sub(y03_r, y13_r));
-
-                    hn::Vec<decltype(d)> r0, r1, r2, r3;
-                    transpose_4x4(d, iu_00, iu_01, iu_02, iu_03, r0, r1, r2, r3);
-
-                    hn::Store(r0, d, out_shift + 8 * lanes);
-                    hn::Store(r1, d, out_shift + 10 * lanes);
-                    hn::Store(r2, d, out_shift + 12 * lanes);
-                    hn::Store(r3, d, out_shift + 14 * lanes);
-                }
-                {
-                    const auto il_00 = hn::InterleaveLower(d, hn::Add(y00_i, y10_i), hn::Sub(y00_i, y10_i));
-                    const auto il_01 = hn::InterleaveLower(d, hn::Add(y01_i, y11_i), hn::Sub(y01_i, y11_i));
-                    const auto il_02 = hn::InterleaveLower(d, hn::Add(y02_i, y12_i), hn::Sub(y02_i, y12_i));
-                    const auto il_03 = hn::InterleaveLower(d, hn::Add(y03_i, y13_i), hn::Sub(y03_i, y13_i));
-
-                    hn::Vec<decltype(d)> i0, i1, i2, i3;
-                    transpose_4x4(d, il_00, il_01, il_02, il_03, i0, i1, i2, i3);
-
-                    hn::Store(i0, d, out_shift + lanes);
-                    hn::Store(i1, d, out_shift + 3 * lanes);
-                    hn::Store(i2, d, out_shift + 5 * lanes);
-                    hn::Store(i3, d, out_shift + 7 * lanes);
-                }
-                {
-                    const auto iu_00 = hn::InterleaveUpper(d, hn::Add(y00_i, y10_i), hn::Sub(y00_i, y10_i));
-                    const auto iu_01 = hn::InterleaveUpper(d, hn::Add(y01_i, y11_i), hn::Sub(y01_i, y11_i));
-                    const auto iu_02 = hn::InterleaveUpper(d, hn::Add(y02_i, y12_i), hn::Sub(y02_i, y12_i));
-                    const auto iu_03 = hn::InterleaveUpper(d, hn::Add(y03_i, y13_i), hn::Sub(y03_i, y13_i));
-
-                    hn::Vec<decltype(d)> i0, i1, i2, i3;
-                    transpose_4x4(d, iu_00, iu_01, iu_02, iu_03, i0, i1, i2, i3);
-
-                    hn::Store(i0, d, out_shift + 9 * lanes);
-                    hn::Store(i1, d, out_shift + 11 * lanes);
-                    hn::Store(i2, d, out_shift + 13 * lanes);
-                    hn::Store(i3, d, out_shift + 15 * lanes);
-                }
+                store_radix8_component_128(d, out_shift,
+                                           y00_r, y01_r, y02_r, y03_r, y10_r, y11_r, y12_r, y13_r);
+                store_radix8_component_128(d, out_shift + lanes,
+                                           y00_i, y01_i, y02_i, y03_i, y10_i, y11_i, y12_i, y13_i);
             }
         }
     }
