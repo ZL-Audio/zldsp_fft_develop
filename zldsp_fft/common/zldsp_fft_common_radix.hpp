@@ -21,6 +21,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
     /**
      * perform a 4x4 matrix transpose
+     * @tparam paired keep butterflies t and t+4 together for the paired width-4 pass
      * @tparam D
      * @tparam V
      * @param d
@@ -33,10 +34,11 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * @param r2
      * @param r3
      */
-    template <typename D, typename V>
+    template <bool paired = false, typename D, typename V>
     HWY_INLINE void ZLDSP_FFT_VECTORCALL transpose_4x4(D d, V v0, V v1, V v2, V v3, V& r0, V& r1, V& r2, V& r3) noexcept {
         static constexpr size_t lanes = hn::MaxLanes(d);
         static constexpr size_t vector_bytes = D{}.MaxBytes();
+        static_assert(!paired || lanes == 8);
 
         const auto t0 = hn::InterleaveLower(d, v0, v1);
         const auto t1 = hn::InterleaveLower(d, v2, v3);
@@ -63,15 +65,18 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             }
         } else if constexpr (lanes == 8) {
             hn::Repartition<uint64_t, D> d64;
-            {
-                const auto m0 = hn::BitCast(d, hn::InterleaveLower(d64, hn::BitCast(d64, t0), hn::BitCast(d64, t1)));
-                const auto m1 = hn::BitCast(d, hn::InterleaveUpper(d64, hn::BitCast(d64, t0), hn::BitCast(d64, t1)));
+            const auto m0 = hn::BitCast(d, hn::InterleaveLower(d64, hn::BitCast(d64, t0), hn::BitCast(d64, t1)));
+            const auto m1 = hn::BitCast(d, hn::InterleaveUpper(d64, hn::BitCast(d64, t0), hn::BitCast(d64, t1)));
+            const auto m2 = hn::BitCast(d, hn::InterleaveLower(d64, hn::BitCast(d64, t2), hn::BitCast(d64, t3)));
+            const auto m3 = hn::BitCast(d, hn::InterleaveUpper(d64, hn::BitCast(d64, t2), hn::BitCast(d64, t3)));
+            if constexpr (paired) {
+                r0 = m0;
+                r1 = m1;
+                r2 = m2;
+                r3 = m3;
+            } else {
                 r0 = hn::ConcatLowerLower(d, m1, m0);
                 r2 = hn::ConcatUpperUpper(d, m1, m0);
-            }
-            {
-                const auto m2 = hn::BitCast(d, hn::InterleaveLower(d64, hn::BitCast(d64, t2), hn::BitCast(d64, t3)));
-                const auto m3 = hn::BitCast(d, hn::InterleaveUpper(d64, hn::BitCast(d64, t2), hn::BitCast(d64, t3)));
                 r1 = hn::ConcatLowerLower(d, m3, m2);
                 r3 = hn::ConcatUpperUpper(d, m3, m2);
             }
@@ -178,13 +183,14 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     /**
      * perform a Stockham DIT radix-4 first pass and convert data from AoS/SoA to AoSoA
      * @tparam is_forward
+     * @tparam paired store butterflies t and t+4 together for radix4_width4_aosoa<true>
      * @tparam F
      * @tparam Ptr
      * @param in
      * @param out_aosoa
      * @param n
      */
-    template <bool is_forward, typename F, typename Ptr>
+    template <bool is_forward, bool paired = false, typename F, typename Ptr>
     inline void radix4_first_pass_fused_aosoa(Ptr in, F* HWY_RESTRICT out_aosoa, const size_t n) noexcept {
         out_aosoa = static_cast<F*>(HWY_ASSUME_ALIGNED(out_aosoa, HWY_ALIGNMENT));
 
@@ -231,7 +237,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 const auto out3_r = hn::Sub(t1_r, t3_i);
 
                 hn::Vec<decltype(d)> r0, r1, r2, r3;
-                transpose_4x4(d, out0_r, out1_r, out2_r, out3_r, r0, r1, r2, r3);
+                transpose_4x4<paired>(d, out0_r, out1_r, out2_r, out3_r, r0, r1, r2, r3);
 
                 hn::Store(r0, d, out_shift);
                 hn::Store(r1, d, out_shift + 2 * lanes);
@@ -245,7 +251,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 const auto out3_i = hn::Add(t1_i, t3_r);
 
                 hn::Vec<decltype(d)> i0, i1, i2, i3;
-                transpose_4x4(d, out0_i, out1_i, out2_i, out3_i, i0, i1, i2, i3);
+                transpose_4x4<paired>(d, out0_i, out1_i, out2_i, out3_i, i0, i1, i2, i3);
 
                 hn::Store(i0, d, out_shift + lanes);
                 hn::Store(i1, d, out_shift + 3 * lanes);
@@ -257,13 +263,14 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
     /**
      * perform a Stockham DIT radix-4 pass when width = 4
+     * @tparam paired consume the first pass's paired halves and restore normal group order
      * @tparam F
      * @param in_aosoa
      * @param out_aosoa
      * @param n
      * @param w
      */
-    template <typename F>
+    template <bool paired = false, typename F>
     inline void radix4_width4_aosoa(const F* HWY_RESTRICT in_aosoa, F* HWY_RESTRICT out_aosoa,
                                     const size_t n, const F* HWY_RESTRICT w) noexcept {
         in_aosoa = static_cast<const F*>(HWY_ASSUME_ALIGNED(in_aosoa, HWY_ALIGNMENT));
@@ -274,6 +281,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         static constexpr size_t step = (lanes > 4) ? lanes : 4;
         static constexpr size_t vectors_per_step = step / lanes;
         static constexpr size_t width4_size = step;
+        static constexpr size_t group_scalars = 2 * 16;
 
         const size_t quarter_n = n >> 2;
         const size_t half_n = n >> 1;
@@ -292,7 +300,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
         HWY_ASSUME(quarter_n >= step);
         HWY_ASSUME((quarter_n % step) == 0);
-        for (size_t i = 0; i < quarter_n; i += step) {
+        const auto process_step = [&](const size_t i, const size_t out_offset) HWY_ATTR {
             HWY_UNROLL(2)
             for (size_t v = 0; v < vectors_per_step; ++v) {
                 const size_t vector_index = i + v * lanes;
@@ -355,7 +363,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 const auto out3_i = hn::Add(s1_i, s3_r);
 
                 if constexpr (lanes > 4) {
-                    F* HWY_RESTRICT out_shift = out_aosoa + (i << 3);
+                    static constexpr size_t upper = (paired ? 4 : 1) * group_scalars;
+                    F* HWY_RESTRICT out_shift = out_aosoa + out_offset;
 
                     const auto out01_r_lo = hn::ConcatLowerLower(d, out1_r, out0_r);
                     const auto out01_i_lo = hn::ConcatLowerLower(d, out1_i, out0_i);
@@ -371,13 +380,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                     hn::Store(out01_i_lo, d, out_shift + lanes);
                     hn::Store(out23_r_lo, d, out_shift + lanes * 2);
                     hn::Store(out23_i_lo, d, out_shift + lanes * 3);
-                    hn::Store(out01_r_hi, d, out_shift + lanes * 4);
-                    hn::Store(out01_i_hi, d, out_shift + lanes * 5);
-                    hn::Store(out23_r_hi, d, out_shift + lanes * 6);
-                    hn::Store(out23_i_hi, d, out_shift + lanes * 7);
+                    hn::Store(out01_r_hi, d, out_shift + upper);
+                    hn::Store(out01_i_hi, d, out_shift + upper + lanes);
+                    hn::Store(out23_r_hi, d, out_shift + upper + lanes * 2);
+                    hn::Store(out23_i_hi, d, out_shift + upper + lanes * 3);
                 } else {
                     const size_t k = (v * lanes) & 3;
-                    F* HWY_RESTRICT out_shift = out_aosoa + (i << 3) + k * 2;
+                    F* HWY_RESTRICT out_shift = out_aosoa + out_offset + k * 2;
 
                     hn::Store(out0_r, d, out_shift);
                     hn::Store(out0_i, d, out_shift + lanes);
@@ -388,6 +397,21 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                     hn::Store(out3_r, d, out_shift + 24);
                     hn::Store(out3_i, d, out_shift + 24 + lanes);
                 }
+            }
+        };
+        if constexpr (paired) {
+            static_assert(lanes == 8);
+            HWY_ASSUME(quarter_n % (4 * step) == 0);
+            HWY_UNROLL(1)
+            for (size_t start = 0; start < quarter_n; start += 4 * step) {
+                HWY_UNROLL(1)
+                for (size_t t = 0; t < 4; ++t) {
+                    process_step(start + t * step, start * 8 + t * group_scalars);
+                }
+            }
+        } else {
+            for (size_t i = 0; i < quarter_n; i += step) {
+                process_step(i, i * 8);
             }
         }
     }
@@ -514,19 +538,23 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             hn::Store(hn::ConcatUpperUpper(d, t3, t2), d, out_shift + out_offset3);
         } else {
             static_assert(sizeof(F) == 4);
-            hn::Repartition<uint64_t, D> d64;
-            {
-                const auto m0 = hn::BitCast(d, hn::InterleaveLower(d64, hn::BitCast(d64, t0), hn::BitCast(d64, t1)));
-                const auto m1 = hn::BitCast(d, hn::InterleaveUpper(d64, hn::BitCast(d64, t0), hn::BitCast(d64, t1)));
-                hn::Store(hn::ConcatLowerLower(d, m1, m0), d, out_shift + out_offset0);
-                hn::Store(hn::ConcatUpperUpper(d, m1, m0), d, out_shift + out_offset2);
-            }
-            {
-                const auto m2 = hn::BitCast(d, hn::InterleaveLower(d64, hn::BitCast(d64, t2), hn::BitCast(d64, t3)));
-                const auto m3 = hn::BitCast(d, hn::InterleaveUpper(d64, hn::BitCast(d64, t2), hn::BitCast(d64, t3)));
-                hn::Store(hn::ConcatLowerLower(d, m3, m2), d, out_shift + out_offset1);
-                hn::Store(hn::ConcatUpperUpper(d, m3, m2), d, out_shift + out_offset3);
-            }
+            const hn::Repartition<uint64_t, D> d64;
+            const auto sum01 = hn::BitCast(d64, t0);
+            const auto sum23 = hn::BitCast(d64, t1);
+            const auto diff01 = hn::BitCast(d64, t2);
+            const auto diff23 = hn::BitCast(d64, t3);
+
+            // The 64-bit interleaves collect bins 0-3 and 4-7 for butterflies t and t+4.
+            // Join matching halves to store one complete butterfly per vector.
+            const auto sums0 = hn::BitCast(d, hn::InterleaveLower(d64, sum01, sum23));
+            const auto diffs0 = hn::BitCast(d, hn::InterleaveLower(d64, diff01, diff23));
+            hn::Store(hn::ConcatLowerLower(d, diffs0, sums0), d, out_shift + out_offset0);
+            hn::Store(hn::ConcatUpperUpper(d, diffs0, sums0), d, out_shift + out_offset2);
+
+            const auto sums1 = hn::BitCast(d, hn::InterleaveUpper(d64, sum01, sum23));
+            const auto diffs1 = hn::BitCast(d, hn::InterleaveUpper(d64, diff01, diff23));
+            hn::Store(hn::ConcatLowerLower(d, diffs1, sums1), d, out_shift + out_offset1);
+            hn::Store(hn::ConcatUpperUpper(d, diffs1, sums1), d, out_shift + out_offset3);
         }
     }
 
@@ -555,48 +583,49 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                                                                            const size_t component_offset) noexcept {
         static constexpr size_t lanes = hn::MaxLanes(d);
 
-        hn::Vec<D> lower_t0, lower_t2, upper_t0, upper_t2;
-        {
-            const auto sum0 = hn::Add(y00, y10);
-            const auto diff0 = hn::Sub(y00, y10);
-            const auto lower0 = hn::InterleaveLower(d, sum0, diff0);
-            const auto upper0 = hn::InterleaveUpper(d, sum0, diff0);
+        using V = hn::Vec<D>;
+        const auto interleave_pair = [&](V even0, V even1, V odd0, V odd1,
+                                         V& sum_lo, V& sum_hi, V& diff_lo, V& diff_hi) HWY_ATTR {
+            if constexpr (lanes == 8) {
+                // Start separate 4x4 transposes for the sums and differences in each 128-bit half.
+                const auto sum0 = hn::Add(even0, odd0);
+                const auto sum1 = hn::Add(even1, odd1);
+                sum_lo = hn::InterleaveLower(d, sum0, sum1);
+                sum_hi = hn::InterleaveUpper(d, sum0, sum1);
 
-            const auto sum1 = hn::Add(y01, y11);
-            const auto diff1 = hn::Sub(y01, y11);
-            const auto lower1 = hn::InterleaveLower(d, sum1, diff1);
-            const auto upper1 = hn::InterleaveUpper(d, sum1, diff1);
+                const auto diff0 = hn::Sub(even0, odd0);
+                const auto diff1 = hn::Sub(even1, odd1);
+                diff_lo = hn::InterleaveLower(d, diff0, diff1);
+                diff_hi = hn::InterleaveUpper(d, diff0, diff1);
+            } else {
+                const auto sum0 = hn::Add(even0, odd0);
+                const auto diff0 = hn::Sub(even0, odd0);
+                const auto lower0 = hn::InterleaveLower(d, sum0, diff0);
+                const auto upper0 = hn::InterleaveUpper(d, sum0, diff0);
 
-            lower_t0 = hn::InterleaveLower(d, lower0, lower1);
-            lower_t2 = hn::InterleaveUpper(d, lower0, lower1);
-            upper_t0 = hn::InterleaveLower(d, upper0, upper1);
-            upper_t2 = hn::InterleaveUpper(d, upper0, upper1);
-        }
+                const auto sum1 = hn::Add(even1, odd1);
+                const auto diff1 = hn::Sub(even1, odd1);
+                const auto lower1 = hn::InterleaveLower(d, sum1, diff1);
+                const auto upper1 = hn::InterleaveUpper(d, sum1, diff1);
 
-        hn::Vec<D> lower_t1, lower_t3, upper_t1, upper_t3;
-        {
-            const auto sum2 = hn::Add(y02, y12);
-            const auto diff2 = hn::Sub(y02, y12);
-            const auto lower2 = hn::InterleaveLower(d, sum2, diff2);
-            const auto upper2 = hn::InterleaveUpper(d, sum2, diff2);
+                sum_lo = hn::InterleaveLower(d, lower0, lower1);
+                diff_lo = hn::InterleaveUpper(d, lower0, lower1);
+                sum_hi = hn::InterleaveLower(d, upper0, upper1);
+                diff_hi = hn::InterleaveUpper(d, upper0, upper1);
+            }
+        };
 
-            const auto sum3 = hn::Add(y03, y13);
-            const auto diff3 = hn::Sub(y03, y13);
-            const auto lower3 = hn::InterleaveLower(d, sum3, diff3);
-            const auto upper3 = hn::InterleaveUpper(d, sum3, diff3);
-
-            lower_t1 = hn::InterleaveLower(d, lower2, lower3);
-            lower_t3 = hn::InterleaveUpper(d, lower2, lower3);
-            upper_t1 = hn::InterleaveLower(d, upper2, upper3);
-            upper_t3 = hn::InterleaveUpper(d, upper2, upper3);
-        }
+        V sum01_lo, sum01_hi, diff01_lo, diff01_hi;
+        interleave_pair(y00, y01, y10, y11, sum01_lo, sum01_hi, diff01_lo, diff01_hi);
+        V sum23_lo, sum23_hi, diff23_lo, diff23_hi;
+        interleave_pair(y02, y03, y12, y13, sum23_lo, sum23_hi, diff23_lo, diff23_hi);
 
         store_radix8_transpose(d, out_shift,
-                               lower_t0, lower_t1, lower_t2, lower_t3,
+                               sum01_lo, sum23_lo, diff01_lo, diff23_lo,
                                component_offset, component_offset + 2 * lanes,
                                component_offset + 8 * lanes, component_offset + 10 * lanes);
         store_radix8_transpose(d, out_shift,
-                               upper_t0, upper_t1, upper_t2, upper_t3,
+                               sum01_hi, sum23_hi, diff01_hi, diff23_hi,
                                component_offset + 4 * lanes, component_offset + 6 * lanes,
                                component_offset + 12 * lanes, component_offset + 14 * lanes);
     }
@@ -627,9 +656,11 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         static constexpr F kInvSqrt2 = static_cast<F>(detail::twiddle::kInvSqrt2);
         const auto inv_sqrt2 = hn::Set(d, kInvSqrt2);
 
-        HWY_ALIGN F even_imag[4 * lanes];
-        hn::Vec<D> y00_r, y01_r, y02_r, y03_r;
-        {
+        struct Butterfly {
+            hn::Vec<D> r0, r1, r2, r3;
+            hn::Vec<D> i0, i1, i2, i3;
+        };
+        const auto compute_even = [&]() HWY_ATTR {
             hn::Vec<D> a_r, a_i, b_r, b_i;
             load(0, a_r, a_i);
             load(in_offset4, b_r, b_i);
@@ -645,19 +676,19 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             const auto t3_r = hn::Sub(a_r, b_r);
             const auto t3_i = hn::Sub(a_i, b_i);
 
-            y00_r = hn::Add(t0_r, t2_r);
-            y01_r = hn::Add(t1_r, t3_i);
-            y02_r = hn::Sub(t0_r, t2_r);
-            y03_r = hn::Sub(t1_r, t3_i);
-            hn::Store(hn::Add(t0_i, t2_i), d, even_imag);
-            hn::Store(hn::Sub(t1_i, t3_r), d, even_imag + lanes);
-            hn::Store(hn::Sub(t0_i, t2_i), d, even_imag + 2 * lanes);
-            hn::Store(hn::Add(t1_i, t3_r), d, even_imag + 3 * lanes);
-        }
-        HWY_FENCE;
+            Butterfly y;
+            y.r0 = hn::Add(t0_r, t2_r);
+            y.r1 = hn::Add(t1_r, t3_i);
+            y.r2 = hn::Sub(t0_r, t2_r);
+            y.r3 = hn::Sub(t1_r, t3_i);
+            y.i0 = hn::Add(t0_i, t2_i);
+            y.i1 = hn::Sub(t1_i, t3_r);
+            y.i2 = hn::Sub(t0_i, t2_i);
+            y.i3 = hn::Add(t1_i, t3_r);
+            return y;
+        };
 
-        hn::Vec<D> y10_r, y10_i, y11_r, y11_i, y12_r, y12_i, y13_r, y13_i;
-        {
+        const auto compute_odd = [&]() HWY_ATTR {
             hn::Vec<D> a_r, a_i, b_r, b_i;
             load(in_offset1, a_r, a_i);
             load(in_offset5, b_r, b_i);
@@ -673,32 +704,48 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             const auto u3_r = hn::Sub(a_r, b_r);
             const auto u3_i = hn::Sub(a_i, b_i);
 
-            y10_r = hn::Add(u0_r, u2_r);
-            y10_i = hn::Add(u0_i, u2_i);
+            Butterfly y;
+            y.r0 = hn::Add(u0_r, u2_r);
+            y.i0 = hn::Add(u0_i, u2_i);
             const auto raw1_r = hn::Add(u1_r, u3_i);
             const auto raw1_i = hn::Sub(u1_i, u3_r);
-            y11_r = hn::Mul(hn::Add(raw1_r, raw1_i), inv_sqrt2);
-            y11_i = hn::Mul(hn::Sub(raw1_i, raw1_r), inv_sqrt2);
-            y12_r = hn::Sub(u0_i, u2_i);
-            y12_i = hn::Neg(hn::Sub(u0_r, u2_r));
+            y.r1 = hn::Mul(hn::Add(raw1_r, raw1_i), inv_sqrt2);
+            y.i1 = hn::Mul(hn::Sub(raw1_i, raw1_r), inv_sqrt2);
+            y.r2 = hn::Sub(u0_i, u2_i);
+            y.i2 = hn::Neg(hn::Sub(u0_r, u2_r));
             const auto raw3_r = hn::Sub(u1_r, u3_i);
             const auto raw3_i = hn::Add(u1_i, u3_r);
-            y13_r = hn::Mul(hn::Sub(raw3_i, raw3_r), inv_sqrt2);
-            y13_i = hn::Mul(hn::Neg(hn::Add(raw3_r, raw3_i)), inv_sqrt2);
-        }
+            y.r3 = hn::Mul(hn::Sub(raw3_i, raw3_r), inv_sqrt2);
+            y.i3 = hn::Mul(hn::Neg(hn::Add(raw3_r, raw3_i)), inv_sqrt2);
+            return y;
+        };
+
+        // On AVX2 float, do the rotations before the even butterfly occupies four more registers.
+        static constexpr bool odd_first = HWY_TARGET == HWY_AVX2 && std::is_same_v<F, float>;
+        auto first = odd_first ? compute_odd() : compute_even();
+        HWY_ALIGN F first_imag[4 * lanes];
+        hn::Store(first.i0, d, first_imag);
+        hn::Store(first.i1, d, first_imag + lanes);
+        hn::Store(first.i2, d, first_imag + 2 * lanes);
+        hn::Store(first.i3, d, first_imag + 3 * lanes);
+        HWY_FENCE;
+
+        const auto second = odd_first ? compute_even() : compute_odd();
+        const auto& even = odd_first ? second : first;
+        const auto& odd = odd_first ? first : second;
 
         store_radix8_first_pass_component(d, out_shift,
-                                          y00_r, y01_r, y02_r, y03_r,
-                                          y10_r, y11_r, y12_r, y13_r,
+                                          even.r0, even.r1, even.r2, even.r3,
+                                          odd.r0, odd.r1, odd.r2, odd.r3,
                                           0);
 
-        const auto y00_i = hn::Load(d, even_imag);
-        const auto y01_i = hn::Load(d, even_imag + lanes);
-        const auto y02_i = hn::Load(d, even_imag + 2 * lanes);
-        const auto y03_i = hn::Load(d, even_imag + 3 * lanes);
+        first.i0 = hn::Load(d, first_imag);
+        first.i1 = hn::Load(d, first_imag + lanes);
+        first.i2 = hn::Load(d, first_imag + 2 * lanes);
+        first.i3 = hn::Load(d, first_imag + 3 * lanes);
         store_radix8_first_pass_component(d, out_shift,
-                                          y00_i, y01_i, y02_i, y03_i,
-                                          y10_i, y11_i, y12_i, y13_i,
+                                          even.i0, even.i1, even.i2, even.i3,
+                                          odd.i0, odd.i1, odd.i2, odd.i3,
                                           lanes);
     }
 
@@ -1246,12 +1293,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
     /**
      * perform a forward Stockham DIT radix-4 first pass on AoSoA
+     * @tparam paired store butterflies t and t+4 together for radix4_width4_aosoa<true>
      * @tparam F
      * @param in_aosoa
      * @param out_aosoa
      * @param n
      */
-    template <typename F>
+    template <bool paired = false, typename F>
     inline void radix4_first_pass_aosoa(const F* HWY_RESTRICT in_aosoa, F* HWY_RESTRICT out_aosoa,
                                         const size_t n) noexcept {
         in_aosoa = static_cast<const F*>(HWY_ASSUME_ALIGNED(in_aosoa, HWY_ALIGNMENT));
@@ -1300,7 +1348,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 const auto out3_r = hn::Sub(t1_r, t3_i);
 
                 hn::Vec<decltype(d)> r0, r1, r2, r3;
-                transpose_4x4(d, out0_r, out1_r, out2_r, out3_r, r0, r1, r2, r3);
+                transpose_4x4<paired>(d, out0_r, out1_r, out2_r, out3_r, r0, r1, r2, r3);
 
                 hn::Store(r0, d, out_shift);
                 hn::Store(r1, d, out_shift + 2 * lanes);
@@ -1314,7 +1362,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 const auto out3_i = hn::Add(t1_i, t3_r);
 
                 hn::Vec<decltype(d)> i0, i1, i2, i3;
-                transpose_4x4(d, out0_i, out1_i, out2_i, out3_i, i0, i1, i2, i3);
+                transpose_4x4<paired>(d, out0_i, out1_i, out2_i, out3_i, i0, i1, i2, i3);
 
                 hn::Store(i0, d, out_shift + lanes);
                 hn::Store(i1, d, out_shift + 3 * lanes);

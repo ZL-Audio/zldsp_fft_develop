@@ -29,6 +29,10 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         return 6 * std::max<size_t>(width, lanes);
     }
 
+    template <size_t order, typename F>
+    inline constexpr bool kPairRadix4Halves =
+        HWY_TARGET == HWY_AVX2 && std::is_same_v<F, float> && order >= 8 && (order & 1) == 0;
+
     template <size_t n, size_t width, bool is_forward, typename F, typename OutPtr>
     HWY_INLINE void execute_stockham_fixed_tail(F* current_in, F* current_out, OutPtr out,
                                                 const F* HWY_RESTRICT w) noexcept {
@@ -53,8 +57,9 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         F* const buffer1 = workspace + 2 * stride;
 
         if constexpr ((order & 1) == 0) {
-            common::radix4_first_pass_fused_aosoa<is_forward>(in, buffer1, n);
-            common::radix4_width4_aosoa(buffer1, buffer0, n, w);
+            constexpr bool paired = kPairRadix4Halves<order, F>;
+            common::radix4_first_pass_fused_aosoa<is_forward, paired>(in, buffer1, n);
+            common::radix4_width4_aosoa<paired>(buffer1, buffer0, n, w);
             execute_stockham_fixed_tail<n, 16, is_forward>(buffer0, buffer1, out,
                                                            w + get_fixed_stockham_w_stride<F, 4>());
         } else {
@@ -73,8 +78,9 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         const F* HWY_RESTRICT w = state.micro_w.get();
 
         if constexpr ((order & 1) == 0) {
-            common::radix4_first_pass_aosoa(macro_leaf, micro_workspace, n);
-            common::radix4_width4_aosoa(micro_workspace, macro_leaf, n, w);
+            constexpr bool paired = kPairRadix4Halves<order, F>;
+            common::radix4_first_pass_aosoa<paired>(macro_leaf, micro_workspace, n);
+            common::radix4_width4_aosoa<paired>(micro_workspace, macro_leaf, n, w);
             execute_stockham_fixed_tail<n, 16, true>(macro_leaf, micro_workspace, out,
                                                      w + get_fixed_stockham_w_stride<F, 4>());
         } else {

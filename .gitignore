@@ -24,6 +24,7 @@ Testing
 
 # IDE config
 .idea
+.obsidian
 
 # clion cmake builds
 cmake-build-debug
