@@ -8,8 +8,8 @@
 namespace zlbenchmark {
     inline bool throughput_failed = false;
 
-    // Throughput-only wrappers use native scalar buffers, without imposing
-    // canonical complex ordering, packing or normalization on their FFT calls.
+    // Throughput-only wrappers select the spectrum order and retain each
+    // library's native scalar packing and scaling.
     template <bool Backward, bool Real, typename FFT = std::conditional_t<Real, RFFTClass, CFFTClass>>
     struct NativeCase {
         static constexpr bool convolution = false;
@@ -27,7 +27,7 @@ namespace zlbenchmark {
             for (auto& value : original)
                 value = random(rng);
             if constexpr (Backward) {
-                // Prepare a valid native spectrum once, outside measurement.
+                // Prepare the inverse input once using the wrapper's matching forward transform.
                 fft.forward(original.data(), in.data());
                 original = in;
             }

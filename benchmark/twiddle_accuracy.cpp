@@ -250,10 +250,7 @@ namespace {
     void emitted(const unsigned order, Oracle& oracle, Stats& stats) {
         const size_t n = size_t{1} << order;
         constexpr size_t lanes = hn::MaxLanes(hn::ScalableTag<F>());
-        fft::CFFTState<F> state;
-        state.cfft_order = order;
-        state.cfft_size = n;
-        fft::init_cfft_state(order, state);
+        const auto state = fft::make_cfft_state<F>(order);
         const auto component = [&](const F value, const size_t k, const size_t denominator, const bool sine) {
             stats.coefficient(value, oracle.get(k, denominator, sine, false, true), "stored CFFT", denominator, k);
         };
@@ -269,8 +266,10 @@ namespace {
             return count;
         };
         size_t offset = 0;
-        if (state.micro_order == 4 || state.micro_order == 5) {
-            const size_t micro_size = size_t{1} << state.micro_order;
+        const size_t micro_size = size_t{1} << state.micro_order;
+        if (state.micro_order < 4) {
+            if (state.micro_w) throw std::runtime_error("Unexpected small CFFT weights");
+        } else if (state.micro_order < 6) {
             const size_t width = micro_size / 4;
             for (size_t m = 1; m <= 3; ++m) {
                 for (size_t k = 0; k < width; ++k, ++offset) {
@@ -279,14 +278,22 @@ namespace {
                 }
             }
         } else {
-            size_t width = state.micro_order % 2 == 0 ? 4 : 8;
-            for (size_t i = 1; i < state.micro_stages.size(); ++i) {
-                const size_t pack = state.micro_stages[i] == fft::StageType::kRadix4Width4
-                                        ? std::max<size_t>(4, lanes) : lanes;
+            // work backwards from the transform length, independently of the plan's order rules
+            size_t first = micro_size;
+            size_t passes = 1;
+            while (first > 8) {
+                first /= 4;
+                ++passes;
+            }
+            if (first != fft::stockham_first_radix(state.micro_order) ||
+                passes != fft::stockham_num_passes(state.micro_order)) {
+                throw std::runtime_error("Stockham schedule mismatch");
+            }
+            for (size_t width = first; width < micro_size; width *= 4) {
+                const size_t pack = width == 4 ? std::max<size_t>(4, lanes) : lanes;
                 const size_t count = dense(state.micro_w.get() + offset, width, width, 4 * width, pack);
-                if (count != state.micro_w_strides[i]) throw std::runtime_error("Micro layout mismatch");
+                if (count != fft::stockham_w_stride<F>(width)) throw std::runtime_error("Micro layout mismatch");
                 offset += count;
-                width *= 4;
             }
         }
         offset = 0;
@@ -314,8 +321,10 @@ namespace {
             if (weights) throw std::runtime_error("Unexpected order-1 RFFT weights");
             return;
         }
-        size_t real_lanes = 0;
-        fft::dispatch_rfft_tag<F>(order - 1, [&](auto d) { real_lanes = hn::Lanes(d); });
+        const size_t real_lanes = std::min(lanes, n / 4);
+        if (fft::dispatch_rfft_tag<F>(order - 1, [](auto d) { return hn::Lanes(d); }) != real_lanes) {
+            throw std::runtime_error("RFFT packing mismatch");
+        }
         const size_t count = ((n / 4 + real_lanes - 1) / real_lanes) * real_lanes;
         for (size_t i = 0; i < count; ++i) {
             const size_t k = i + 1, off = 2 * (i / real_lanes) * real_lanes + i % real_lanes;

@@ -53,7 +53,8 @@ python3 benchmark/run.py throughput rfft 5 20 --apis
 ```
 
 - **Targets** (default: `zldsp`): `--libraries <lib ...>`, `--standard-libraries` (`zldsp`, `kfr`, `pffft`, plus installed `vdsp`, `ipp`, `armpl`, `armpl_estimate`), `--all-libraries` (adds `fftw3`, `fftw3_estimate`), or `--apis` (all `zldsp` layouts, `forward_sqr_mag`, and fused vs. separate `convolve`).
-- **Measurement**: Reuses plans and buffers to time only transforms (using native split/unordered formats for vDSP and PFFFT), runs all selected targets at each order before advancing, and frees buffers between orders.
+- **Measurement** reuses plans and buffers to time only transforms, runs all selected targets at each order before advancing, and frees buffers between orders.
+- **Spectrum formats** follow each benchmark wrapper. PFFFT RFFT times the ordered API in both directions for float and double, with DC and Nyquist packed in the first pair. PFFFT CFFT uses unordered spectra. vDSP uses split buffers.
 - **Timing & builds**: Per-repetition duration scales exponentially from `--min-time0` (`0.5`s at `n0`) to `--min-time1` (`5`s at `n1`), or fixed via `--min-time <s>`. Use `--build-only` or `--skip-build` to decouple building from timing.
 - **Metrics**: Reports nominal **MFLOPS** from median single-call times across `--repeats` runs (`5*N*log2(N)` for CFFT, `2.5*N*log2(N)` for RFFT).
 

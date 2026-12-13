@@ -27,10 +27,8 @@ namespace zlbenchmark {
                 pffft_destroy_setup(p);
             }
 
-            static void execute(Setup* p, const float* in, float* out, float* work,
-                                pffft_direction_t direction) {
-                pffft_transform(p, in, out, work, direction);
-            }
+            static constexpr auto transform = pffft_transform;
+            static constexpr auto transform_ordered = pffft_transform_ordered;
         };
 
         template <>
@@ -49,10 +47,8 @@ namespace zlbenchmark {
                 pffftd_destroy_setup(p);
             }
 
-            static void execute(Setup* p, const double* in, double* out, double* work,
-                                pffft_direction_t direction) {
-                pffftd_transform(p, in, out, work, direction);
-            }
+            static constexpr auto transform = pffftd_transform;
+            static constexpr auto transform_ordered = pffftd_transform_ordered;
         };
 
         template <typename F, pffft_transform_t Kind>
@@ -73,7 +69,8 @@ namespace zlbenchmark {
             }
 
             void execute(const F* in, F* out, pffft_direction_t direction) {
-                API::execute(setup_.get(), in, out, work_.data(), direction);
+                constexpr auto transform = Kind == PFFFT_REAL ? API::transform_ordered : API::transform;
+                transform(setup_.get(), in, out, work_.data(), direction);
             }
         };
     }
@@ -106,7 +103,7 @@ namespace zlbenchmark {
             plan_(order) {
         }
 
-        // N scalars in both domains; retain native packing, order and scaling.
+        // N scalars in both domains. Ordered bins pack DC and Nyquist in the first pair.
         void forward(const F* in, F* out) {
             plan_.execute(in, out, PFFFT_FORWARD);
         }
