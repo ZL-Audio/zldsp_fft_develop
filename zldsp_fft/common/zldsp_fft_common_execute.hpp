@@ -248,13 +248,14 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     HWY_INLINE void transpose_square_component_to_soa(D d, const F* HWY_RESTRICT in, F* HWY_RESTRICT out,
                                                       const size_t in_stride, const size_t out_stride) noexcept {
         static constexpr size_t lanes = hn::MaxLanes(d);
+        static_assert(lanes == 2 || lanes == 4);
 
         if constexpr (lanes == 2) {
             const auto v0 = hn::Load(d, in);
             const auto v1 = hn::Load(d, in + in_stride);
             hn::StoreU(hn::InterleaveLower(d, v0, v1), d, out);
             hn::StoreU(hn::InterleaveUpper(d, v0, v1), d, out + out_stride);
-        } else if constexpr (lanes == 4) {
+        } else {
             const auto v0 = hn::Load(d, in);
             const auto v1 = hn::Load(d, in + in_stride);
             const auto v2 = hn::Load(d, in + 2 * in_stride);
@@ -266,29 +267,51 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             hn::StoreU(o1, d, out + out_stride);
             hn::StoreU(o2, d, out + 2 * out_stride);
             hn::StoreU(o3, d, out + 3 * out_stride);
-        } else if constexpr (lanes == 8) {
-            using DH = hn::Half<D>;
-            const DH dh;
-            HWY_UNROLL(1)
-            for (size_t col = 0; col < 8; col += 4) {
-                const auto v0 = hn::Load(dh, in + col);
-                const auto v1 = hn::Load(dh, in + in_stride + col);
-                const auto v2 = hn::Load(dh, in + 2 * in_stride + col);
-                const auto v3 = hn::Load(dh, in + 3 * in_stride + col);
-                hn::Vec<DH> lo0, lo1, lo2, lo3;
-                transpose_4x4(dh, v0, v1, v2, v3, lo0, lo1, lo2, lo3);
+        }
+    }
 
-                const auto v4 = hn::Load(dh, in + 4 * in_stride + col);
-                const auto v5 = hn::Load(dh, in + 5 * in_stride + col);
-                const auto v6 = hn::Load(dh, in + 6 * in_stride + col);
-                const auto v7 = hn::Load(dh, in + 7 * in_stride + col);
-                hn::Vec<DH> hi0, hi1, hi2, hi3;
-                transpose_4x4(dh, v4, v5, v6, v7, hi0, hi1, hi2, hi3);
+    template <bool is_forward, typename D, typename F, typename OutPtr>
+    HWY_INLINE void transpose_store_4x8(D d, const F* HWY_RESTRICT in_r, const F* HWY_RESTRICT in_i, OutPtr out,
+                                        const size_t in_stride, const size_t out_stride, const size_t rows) noexcept {
+        static_assert(hn::MaxLanes(d) == 8);
+        const F* const real = is_forward ? in_r : in_i;
+        const F* const imag = is_forward ? in_i : in_r;
 
-                hn::StoreU(hn::Combine(d, hi0, lo0), d, out + col * out_stride);
-                hn::StoreU(hn::Combine(d, hi1, lo1), d, out + (col + 1) * out_stride);
-                hn::StoreU(hn::Combine(d, hi2, lo2), d, out + (col + 2) * out_stride);
-                hn::StoreU(hn::Combine(d, hi3, lo3), d, out + (col + 3) * out_stride);
+        const auto transpose_component = [&](const F* in) HWY_ATTR {
+            std::array<hn::Vec<D>, 4> cols;
+            transpose_4x4<true>(d, hn::Load(d, in), hn::Load(d, in + in_stride),
+                                hn::Load(d, in + 2 * in_stride), hn::Load(d, in + 3 * in_stride),
+                                cols[0], cols[1], cols[2], cols[3]);
+            return cols;
+        };
+
+        if constexpr (std::is_same_v<OutPtr, SoAPtr<F>>) {
+            const hn::Half<D> dh;
+            const auto store_plane = [&](const F* in, F* dest) HWY_ATTR {
+                for (size_t row = 0; row < rows; row += 4) {
+                    const auto cols = transpose_component(in + row * in_stride);
+                    HWY_UNROLL(4)
+                    for (size_t col = 0; col < 4; ++col) {
+                        F* const ptr = dest + row + col * out_stride;
+                        hn::StoreU(hn::LowerHalf(dh, cols[col]), dh, ptr);
+                        hn::StoreU(hn::UpperHalf(dh, cols[col]), dh, ptr + 4 * out_stride);
+                    }
+                }
+            };
+            store_plane(real, out.real);
+            store_plane(imag, out.imag);
+        } else {
+            for (size_t row = 0; row < rows; row += 4) {
+                const auto r = transpose_component(real + row * in_stride);
+                const auto i = transpose_component(imag + row * in_stride);
+                HWY_UNROLL(4)
+                for (size_t col = 0; col < 4; ++col) {
+                    const auto lo = hn::InterleaveLower(d, r[col], i[col]);
+                    const auto hi = hn::InterleaveUpper(d, r[col], i[col]);
+                    F* const ptr = out.interleaved + OutPtr::get_complex_offset(row + col * out_stride);
+                    hn::StoreU(hn::ConcatLowerLower(d, hi, lo), d, ptr);
+                    hn::StoreU(hn::ConcatUpperUpper(d, hi, lo), d, ptr + OutPtr::get_complex_offset(4 * out_stride));
+                }
             }
         }
     }
@@ -396,17 +419,30 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         static constexpr hn::ScalableTag<F> d;
         static constexpr size_t lanes = hn::MaxLanes(d);
         static constexpr bool is_soa = std::is_same_v<OutPtr, SoAPtr<F>>;
+        static constexpr size_t block_rows = lanes == 8 ? 4 : lanes;
 
-        HWY_ASSUME(num_tile_rows >= lanes);
-        HWY_ASSUME((num_tile_rows % lanes) == 0);
+        HWY_ASSUME(num_tile_rows >= block_rows);
+        HWY_ASSUME((num_tile_rows % block_rows) == 0);
         HWY_ASSUME(micro_fft_size >= lanes);
         HWY_ASSUME((micro_fft_size % lanes) == 0);
+
+        if constexpr (lanes == 8) {
+            const size_t out_stride = state.num_micro_ffts;
+            for (size_t col = 0; col < micro_fft_size; col += lanes) {
+                const size_t offset = OutPtr::get_complex_offset(col * out_stride + tile_row_begin);
+                common::transpose_store_4x8<is_forward>(d, transpose_tile_r + col, transpose_tile_i + col,
+                                                        out.shift(offset), micro_fft_size_padded, out_stride,
+                                                        num_tile_rows);
+            }
+            return;
+        }
+
         for (size_t tile_col = 0; tile_col < micro_fft_size; tile_col += lanes) {
             for (size_t tile_row = 0; tile_row < num_tile_rows; tile_row += lanes) {
                 const size_t tile_offset = tile_row * micro_fft_size_padded + tile_col;
                 const size_t output_offset = tile_col * state.num_micro_ffts + tile_row_begin + tile_row;
 
-                if constexpr (is_soa && (lanes == 2 || lanes == 4 || lanes == 8)) {
+                if constexpr (is_soa && (lanes == 2 || lanes == 4)) {
                     F* HWY_RESTRICT output_r = is_forward ? out.real : out.imag;
                     F* HWY_RESTRICT output_i = is_forward ? out.imag : out.real;
                     common::transpose_square_component_to_soa(d, transpose_tile_r + tile_offset,
@@ -415,23 +451,6 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                     common::transpose_square_component_to_soa(d, transpose_tile_i + tile_offset,
                                                               output_i + output_offset,
                                                               micro_fft_size_padded, state.num_micro_ffts);
-                } else if constexpr (!is_soa && lanes == 8) {
-                    using DH = hn::Half<decltype(d)>;
-                    const DH dh;
-                    HWY_UNROLL(1)
-                    for (size_t subcolumn = 0; subcolumn < 8; subcolumn += 4) {
-                        const size_t lower_tile_offset = tile_offset + subcolumn;
-                        const size_t upper_tile_offset = lower_tile_offset + 4 * micro_fft_size_padded;
-                        const size_t column_output_offset = output_offset + subcolumn * state.num_micro_ffts;
-                        const OutPtr lower_out = out.shift(OutPtr::get_complex_offset(column_output_offset));
-                        const OutPtr upper_out = out.shift(OutPtr::get_complex_offset(column_output_offset + 4));
-                        common::transpose_store_4x4_aos<is_forward>(dh, transpose_tile_r + lower_tile_offset,
-                                                                    transpose_tile_i + lower_tile_offset, lower_out,
-                                                                    micro_fft_size_padded, state.num_micro_ffts);
-                        common::transpose_store_4x4_aos<is_forward>(dh, transpose_tile_r + upper_tile_offset,
-                                                                    transpose_tile_i + upper_tile_offset, upper_out,
-                                                                    micro_fft_size_padded, state.num_micro_ffts);
-                    }
                 } else if constexpr (!is_soa && lanes == 4) {
                     common::transpose_store_4x4_aos<is_forward>(d, transpose_tile_r + tile_offset,
                                                                 transpose_tile_i + tile_offset,
@@ -635,7 +654,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     template <typename D, typename V>
     HWY_INLINE V ZLDSP_FFT_VECTORCALL reverse_rfft_bins(D d, V x) noexcept {
         if constexpr (HWY_ARCH_ARM_A64 && (HWY_TARGET & HWY_ALL_NEON) != 0 &&
-                      std::is_same_v<hn::TFromD<D>, float> && hn::MaxLanes(d) == 4) {
+            std::is_same_v<hn::TFromD<D>, float> && hn::MaxLanes(d) == 4) {
             const hn::Repartition<std::uint8_t, D> bytes;
             alignas(16) static constexpr std::uint8_t order[] = {12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3};
             return hn::BitCast(d, hn::TableLookupBytes(hn::BitCast(bytes, x), hn::Load(bytes, order)));

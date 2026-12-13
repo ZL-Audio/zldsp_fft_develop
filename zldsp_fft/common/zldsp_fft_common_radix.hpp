@@ -21,7 +21,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
     /**
      * perform a 4x4 matrix transpose
-     * @tparam paired keep corresponding rows of the two 128-bit halves together for the width-4 pass
+     * @tparam paired keep each 4x4 transpose in its original 128-bit half
      * @tparam D
      * @tparam V
      * @param d
