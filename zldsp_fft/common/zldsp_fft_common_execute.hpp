@@ -426,8 +426,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         HWY_ASSUME(micro_fft_size >= lanes);
         HWY_ASSUME((micro_fft_size % lanes) == 0);
 
+        const size_t out_stride = state.num_micro_ffts;
         if constexpr (lanes == 8) {
-            const size_t out_stride = state.num_micro_ffts;
             for (size_t col = 0; col < micro_fft_size; col += lanes) {
                 const size_t offset = OutPtr::get_complex_offset(col * out_stride + tile_row_begin);
                 common::transpose_store_4x8<is_forward>(d, transpose_tile_r + col, transpose_tile_i + col,
@@ -440,27 +440,27 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         for (size_t tile_col = 0; tile_col < micro_fft_size; tile_col += lanes) {
             for (size_t tile_row = 0; tile_row < num_tile_rows; tile_row += lanes) {
                 const size_t tile_offset = tile_row * micro_fft_size_padded + tile_col;
-                const size_t output_offset = tile_col * state.num_micro_ffts + tile_row_begin + tile_row;
+                const size_t output_offset = tile_col * out_stride + tile_row_begin + tile_row;
 
                 if constexpr (is_soa && (lanes == 2 || lanes == 4)) {
                     F* HWY_RESTRICT output_r = is_forward ? out.real : out.imag;
                     F* HWY_RESTRICT output_i = is_forward ? out.imag : out.real;
                     common::transpose_square_component_to_soa(d, transpose_tile_r + tile_offset,
                                                               output_r + output_offset,
-                                                              micro_fft_size_padded, state.num_micro_ffts);
+                                                              micro_fft_size_padded, out_stride);
                     common::transpose_square_component_to_soa(d, transpose_tile_i + tile_offset,
                                                               output_i + output_offset,
-                                                              micro_fft_size_padded, state.num_micro_ffts);
+                                                              micro_fft_size_padded, out_stride);
                 } else if constexpr (!is_soa && lanes == 4) {
                     common::transpose_store_4x4_aos<is_forward>(d, transpose_tile_r + tile_offset,
                                                                 transpose_tile_i + tile_offset,
                                                                 out.shift(OutPtr::get_complex_offset(output_offset)),
-                                                                micro_fft_size_padded, state.num_micro_ffts);
+                                                                micro_fft_size_padded, out_stride);
                 } else if constexpr (!is_soa && lanes == 2) {
                     common::transpose_store_2x2_aos<is_forward>(d, transpose_tile_r + tile_offset,
                                                                 transpose_tile_i + tile_offset,
                                                                 out.shift(OutPtr::get_complex_offset(output_offset)),
-                                                                micro_fft_size_padded, state.num_micro_ffts);
+                                                                micro_fft_size_padded, out_stride);
                 } else {
                     alignas(HWY_ALIGNMENT) F tmp_r[32];
                     alignas(HWY_ALIGNMENT) F tmp_i[32];
@@ -471,7 +471,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                         }
                         const auto vr = hn::Load(d, tmp_r);
                         const auto vi = hn::Load(d, tmp_i);
-                        const size_t complex_offset = output_offset + column * state.num_micro_ffts;
+                        const size_t complex_offset = output_offset + column * out_stride;
                         common::store_complex<is_forward>(d, out.shift(OutPtr::get_complex_offset(complex_offset)),
                                                           vr, vi);
                     }
