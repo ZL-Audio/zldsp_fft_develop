@@ -455,6 +455,25 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         }
     }
 
+    template <bool is_forward, typename D, typename Ptr, typename V>
+    HWY_INLINE void ZLDSP_FFT_VECTORCALL store_last_pass(D d, Ptr out, const V r, const V i) noexcept {
+        if constexpr (HWY_TARGET == HWY_AVX2 && std::is_same_v<Ptr, AoSPtr<double>>) {
+            static_assert(hn::MaxLanes(d) == 4);
+            const auto first = is_forward ? r : i;
+            const auto second = is_forward ? i : r;
+            const auto even = hn::InterleaveLower(d, first, second);
+            const auto odd = hn::InterleaveUpper(d, first, second);
+
+            const hn::Half<D> dh;
+            hn::StoreU(hn::LowerHalf(dh, even), dh, out.interleaved);
+            hn::StoreU(hn::LowerHalf(dh, odd), dh, out.interleaved + 2);
+            hn::StoreU(hn::UpperHalf(dh, even), dh, out.interleaved + 4);
+            hn::StoreU(hn::UpperHalf(dh, odd), dh, out.interleaved + 6);
+        } else {
+            store_complex<is_forward>(d, out, r, i);
+        }
+    }
+
     /**
      * perform a Stockham DIT radix-4 last pass and convert data from AoSoA to AoS/SoA
      * @tparam is_forward
@@ -538,10 +557,10 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             const auto s1_r = hn::Sub(r0, t2_r);
             const auto s1_i = hn::Sub(i0, t2_i);
 
-            store_complex<is_forward>(d, out_shift, hn::Add(s0_r, s2_r), hn::Add(s0_i, s2_i));
-            store_complex<is_forward>(d, out_shift.shift(out_offset2), hn::Sub(s0_r, s2_r), hn::Sub(s0_i, s2_i));
-            store_complex<is_forward>(d, out_shift.shift(out_offset1), hn::Add(s1_r, s3_i), hn::Sub(s1_i, s3_r));
-            store_complex<is_forward>(d, out_shift.shift(out_offset3), hn::Sub(s1_r, s3_i), hn::Add(s1_i, s3_r));
+            store_last_pass<is_forward>(d, out_shift, hn::Add(s0_r, s2_r), hn::Add(s0_i, s2_i));
+            store_last_pass<is_forward>(d, out_shift.shift(out_offset2), hn::Sub(s0_r, s2_r), hn::Sub(s0_i, s2_i));
+            store_last_pass<is_forward>(d, out_shift.shift(out_offset1), hn::Add(s1_r, s3_i), hn::Sub(s1_i, s3_r));
+            store_last_pass<is_forward>(d, out_shift.shift(out_offset3), hn::Sub(s1_r, s3_i), hn::Add(s1_i, s3_r));
         }
     }
 
