@@ -41,7 +41,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 return static_cast<size_t>(1) << micro_order;
             }
         }();
-        const size_t micro_fft_size_padded = micro_fft_size + get_transpose_padding<F>();
+        static constexpr size_t padding = get_transpose_padding<F>();
+        static_assert(padding > 0 && padding % hn::MaxLanes(hn::ScalableTag<F>()) == 0);
+        const size_t micro_fft_size_padded = micro_fft_size + padding;
+
+        // With P leaves the smallest signed path is -(1 + 4 + ... + P/4) = -(P-1)/3.
+        // Those negative paths wrap to the last (P-1)/3 rows and need leaf bin k+1 for column k.
+        const size_t first_shifted_row = state.num_micro_ffts - (state.num_micro_ffts - 1) / 3;
 
         static constexpr size_t kTransposeTileRows = kHybridTransposeTileRows;
         F* HWY_RESTRICT transpose_tile_r = scratch + 2 * state.macro_stride;
@@ -59,18 +65,23 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 const size_t macro_leaf_index = state.radix4_digit_reversal[output_row];
 
                 F* HWY_RESTRICT macro_leaf = scratch + 2 * macro_leaf_index * micro_fft_size;
-                SoAPtr<F> tile_row_output = make_soa<F>({
-                    transpose_tile_r + tile_row * micro_fft_size_padded,
-                    transpose_tile_i + tile_row * micro_fft_size_padded,
-                });
+                // Use the padding before each row to keep the transpose loads aligned.
+                const bool shift = output_row >= first_shifted_row;
+                const size_t row_offset = tile_row * micro_fft_size_padded + padding - shift;
+                SoAPtr<F> tile_row_output = make_soa<F>({transpose_tile_r + row_offset, transpose_tile_i + row_offset});
                 if constexpr (micro_order == 0) {
                     execute_stockham_micro_generic(state, macro_leaf, tile_row_output, micro_workspace);
                 } else {
                     execute_stockham_micro_fixed<micro_order>(state, macro_leaf, tile_row_output, micro_workspace);
                 }
+                if (shift) {
+                    // The micro FFT wrote one position early. Wrap bin zero to the final column.
+                    tile_row_output.real[micro_fft_size] = tile_row_output.real[0];
+                    tile_row_output.imag[micro_fft_size] = tile_row_output.imag[0];
+                }
             }
 
-            transpose_hybrid_tile<is_forward>(state, transpose_tile_r, transpose_tile_i, out,
+            transpose_hybrid_tile<is_forward>(state, transpose_tile_r + padding, transpose_tile_i + padding, out,
                                               micro_fft_size, micro_fft_size_padded,
                                               tile_row_begin, num_tile_rows);
         }

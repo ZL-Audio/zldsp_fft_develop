@@ -400,7 +400,8 @@ if(BENCHMARK_SELF_TESTS)
     endif()
     # The default accuracy tests above already cover order 5.
     if(TARGET zldsp_fft_accuracy_cfft)
-        foreach(order 4 6)
+        # Exercise signed macro digits and the wrapped rows across multiple transpose tiles.
+        foreach(order 4 6 18)
             add_test(NAME cfft_apis_order_${order} COMMAND zldsp_fft_accuracy_cfft ${order} 3)
         endforeach()
     endif()

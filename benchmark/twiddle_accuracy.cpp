@@ -209,20 +209,12 @@ namespace {
         std::cout << "grid order " << order << (exhaustive ? " exhaustive" : " sampled") << '\n' << std::flush;
     }
 
-    template <typename F>
-    void folding(const unsigned order, Oracle& oracle, Stats& stats) {
-        const size_t n = size_t{1} << order;
-        const tw::Stage<F> roots(n, n / 8);
-        for (size_t k = 0; k < n; ++k) {
-            const auto p = roots.forward(k);
-            stats.coefficient(p.c, oracle.get(k, n, false, false, true), "fold cosine", n, k);
-            stats.coefficient(p.s, oracle.get(k, n, true, false, true), "fold sine", n, k);
-        }
-        // check single writes against folded roots
+    template <size_t harmonics, typename F>
+    void dense_writes(const size_t n, const tw::Stage<F>& roots, Stats& stats) {
         const size_t width = n / 4;
-        std::vector<unsigned char> written(3 * width);
-        tw::generate_radix4<F>(n, [&](const size_t m, const size_t k, const tw::Pair<F> p) {
-            if (m >= 3 || k >= width || written[m * width + k]++) {
+        std::vector<unsigned char> written(harmonics * width);
+        tw::generate_radix4<F, harmonics>(n, [&](const size_t m, const size_t k, const tw::Pair<F> p) {
+            if (m >= harmonics || k >= width || written[m * width + k]++) {
                 throw std::runtime_error("Invalid or duplicate dense twiddle write");
             }
             const auto expected = roots.forward(k * (m + 1));
@@ -232,6 +224,20 @@ namespace {
         if (std::find(written.begin(), written.end(), 0) != written.end()) {
             throw std::runtime_error("Missing dense twiddle write");
         }
+    }
+
+    template <typename F>
+    void folding(const unsigned order, Oracle& oracle, Stats& stats) {
+        const size_t n = size_t{1} << order;
+        const tw::Stage<F> roots(n, n / 8);
+        for (size_t k = 0; k < n; ++k) {
+            const auto p = roots.forward(k);
+            stats.coefficient(p.c, oracle.get(k, n, false, false, true), "fold cosine", n, k);
+            stats.coefficient(p.s, oracle.get(k, n, true, false, true), "fold sine", n, k);
+        }
+        // Check single writes for signed macro DIF and ordinary Stockham tables.
+        dense_writes<2>(n, roots, stats);
+        dense_writes<3>(n, roots, stats);
         // check partial-octant aliases
         const size_t last = std::min<size_t>(7, n / 8);
         const tw::Stage<F> prefix(n, last);
@@ -254,12 +260,13 @@ namespace {
         const auto component = [&](const F value, const size_t k, const size_t denominator, const bool sine) {
             stats.coefficient(value, oracle.get(k, denominator, sine, false, true), "stored CFFT", denominator, k);
         };
-        const auto dense = [&](const F* values, const size_t width, const size_t span,
-                               const size_t denominator, const size_t pack) {
-            const size_t count = 6 * std::max(span, pack);
+        const auto dense = [&](const F* values, const size_t span, const size_t denominator,
+                               const size_t pack, const size_t harmonics) {
+            const size_t block_size = 2 * harmonics * pack;
+            const size_t count = 2 * harmonics * std::max(span, pack);
             for (size_t off = 0; off < count; ++off) {
-                const size_t block = off / (6 * pack), sub = off % (6 * pack);
-                const size_t k = (block * pack + sub % pack) % width;
+                const size_t block = off / block_size, sub = off % block_size;
+                const size_t k = (block * pack + sub % pack) % (denominator / 4);
                 const size_t harmonic = 1 + sub / (2 * pack);
                 component(values[off], k * harmonic, denominator, (sub / pack) % 2 != 0);
             }
@@ -291,7 +298,7 @@ namespace {
             }
             for (size_t width = first; width < micro_size; width *= 4) {
                 const size_t pack = width == 4 ? std::max<size_t>(4, lanes) : lanes;
-                const size_t count = dense(state.micro_w.get() + offset, width, width, 4 * width, pack);
+                const size_t count = dense(state.micro_w.get() + offset, width, 4 * width, pack, 3);
                 if (count != fft::stockham_w_stride<F>(width)) throw std::runtime_error("Micro layout mismatch");
                 offset += count;
             }
@@ -301,16 +308,11 @@ namespace {
             const size_t sub_n = n >> (2 * i), width = sub_n / 4;
             const auto stage = state.macro_stages[i];
             const size_t fine = stage.tile_width == 0 ? width : stage.tile_width;
-            size_t count = dense(state.macro_w.get() + offset, width, fine, sub_n, lanes);
+            size_t count = dense(state.macro_w.get() + offset, fine, sub_n, lanes, 2);
             if (stage.tile_width != 0) {
                 const size_t coarse = width / fine;
-                for (size_t q = 0; q < coarse; ++q) {
-                    for (size_t m = 0; m < 3; ++m) {
-                        component(state.macro_w[offset + count + 6 * q + 2 * m], q * fine * (m + 1), sub_n, false);
-                        component(state.macro_w[offset + count + 6 * q + 2 * m + 1], q * fine * (m + 1), sub_n, true);
-                    }
-                }
-                count += ((6 * coarse + lanes - 1) / lanes) * lanes;
+                const size_t scalars = dense(state.macro_w.get() + offset + count, coarse, sub_n / fine, 1, 2);
+                count += ((scalars + lanes - 1) / lanes) * lanes;
             }
             if (count != stage.w_stride) throw std::runtime_error("Macro layout mismatch");
             offset += count;
