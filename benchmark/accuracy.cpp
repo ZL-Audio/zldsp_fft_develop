@@ -265,8 +265,8 @@ namespace zlbenchmark {
                 baseline.reset();
                 test.execute();
                 if constexpr (Case::real && !Case::backward && !Case::magnitude) {
-                    // An in-place reference forces separate post-processing even when
-                    // both disjoint output layouts use the single-tile transpose.
+                    // Use an in-place reference to force separate post-processing for
+                    // both the single-tile and paired-band forward RFFT tests.
                     auto* packed = reinterpret_cast<F*>(baseline.spectrum.data());
                     std::copy(baseline.time.begin(), baseline.time.end(), packed);
                     baseline.fft.forward(packed, baseline.spectrum.data());

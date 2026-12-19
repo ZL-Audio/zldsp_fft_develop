@@ -235,7 +235,7 @@ namespace {
             stats.coefficient(p.c, oracle.get(k, n, false, false, true), "fold cosine", n, k);
             stats.coefficient(p.s, oracle.get(k, n, true, false, true), "fold sine", n, k);
         }
-        // Check single writes for signed macro DIF and ordinary Stockham tables.
+        // check that macro DIF and Stockham write each requested root exactly once
         dense_writes<2>(n, roots, stats);
         dense_writes<3>(n, roots, stats);
         // check partial-octant aliases

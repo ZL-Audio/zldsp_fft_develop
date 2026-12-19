@@ -187,7 +187,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         static constexpr hn::ScalableTag<F> d;
         static constexpr size_t lanes = hn::MaxLanes(d);
 
-        // exchange the middle loads to undo the AVX2 lane-local order 0, 2, 1, 3
+        // the lane-local AVX2 unpack leaves the four butterflies in row order 0, 2, 1, 3
+        // exchange the middle loads in the final pass to restore natural order
         static constexpr bool local_aos = kUseLaneLocalAoS<F, InPtr>;
         static constexpr size_t offset1 = local_aos ? 8 : 4;
         static constexpr size_t offset2 = local_aos ? 4 : 8;
@@ -228,7 +229,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 const auto diff_i = hn::Sub(a_i, b_i);
 
                 if constexpr (local_aos) {
-                    // interleave even and odd bins to form [B0 | B2] and [B1 | B3]
+                    // store two butterflies per vector in pairs [0 | 2] and [1 | 3]
                     const auto even_r = hn::InterleaveLower(d, out01_r, out23_r);
                     const auto odd_r = hn::InterleaveUpper(d, out01_r, out23_r);
                     const auto even_i = hn::InterleaveLower(d, sum_i, diff_i);
@@ -482,7 +483,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                     store_transposed_rows<8>(d, tmp_i, z00_i, z01_i, z02_i, z03_i);
                     store_transposed_rows<8>(d, tmp_i + 4, z10_i, z11_i, z12_i, z13_i);
                 } else if constexpr (split_bins) {
-                    // use NEON ST4 to store sums and differences in separate 4x4 blocks
+                    // use NEON ST4 to store bins 0..3 and 4..7 in separate 4x4 blocks
                     hn::StoreInterleaved4(z00_r, z01_r, z02_r, z03_r, d, tmp_r + index * 4);
                     hn::StoreInterleaved4(z10_r, z11_r, z12_r, z13_r, d, tmp_r + index * 4 + 16);
                     hn::StoreInterleaved4(z00_i, z01_i, z02_i, z03_i, d, tmp_i + index * 4);
@@ -514,6 +515,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             }
         }
 
+        // each row holds eight bins, or four bins per block for the split NEON stores
         static constexpr size_t stride = split_bins ? 4 : 8;
         // exchange the middle rows to undo the lane-local AVX2 double unpack
         static constexpr size_t offset1 = local_aos ? 2 * stride : stride;

@@ -345,6 +345,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
                     return;
                 }
                 if (state_.num_micro_ffts == common::kRFFTPairedRows) {
+                    // the fused transpose writes directly to out, leaving the split CFFT buffer free for both bands
                     const auto workspace = at(data, forward_cfft_output_);
                     common::dispatch_hybrid_order(state_.micro_order, [&]<size_t micro_order>() HWY_ATTR {
                         common::execute_rfft_paired_tail<micro_order>(state_, out, data, workspace, rfft_w_.get());

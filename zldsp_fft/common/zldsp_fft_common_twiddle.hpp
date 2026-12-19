@@ -190,8 +190,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
         std::vector<Anchor> anchors_;
     };
 
-    // write(m, k, p) receives the forward root at (m + 1) * k.
-    // Stockham uses all three harmonics. Signed radix-4 DIF only needs the first two.
+    // write(m, k, p) receives the forward root at (m + 1) * k
+    // generate the first two harmonics for signed radix-4 DIF and all three for Stockham
     template <typename F, size_t harmonics = 3, typename Write>
     inline void generate_radix4(const size_t n, const Write& write) {
         static_assert(harmonics == 2 || harmonics == 3);

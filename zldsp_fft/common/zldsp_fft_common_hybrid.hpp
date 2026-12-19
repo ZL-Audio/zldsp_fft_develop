@@ -21,12 +21,28 @@ HWY_BEFORE_NAMESPACE();
 namespace zldsp::fft::HWY_NAMESPACE::common {
     namespace hn = hwy::HWY_NAMESPACE;
 
-    // The smallest signed DIF path is -(1 + 4 + ... + P/4) = -(P-1)/3.
+    /**
+     * find the first output row with a carry after signed radix-4 digit reversal
+     * @param rows number of macro leaves P
+     * @return first of the (P - 1) / 3 rows that wrap from negative indices
+     */
     [[nodiscard]] inline constexpr size_t first_shifted_hybrid_row(const size_t rows) noexcept {
+        // choosing digit -1 at every stage gives the smallest index -(1 + 4 + ... + P/4)
         return rows - (rows - 1) / 3;
     }
 
-    // Both traversals use the global output row for digit reversal and the signed DIF shift.
+    /**
+     * execute one micro CFFT and place its bins in a padded transpose row
+     * @tparam micro_order compile-time leaf order, or 0 for runtime dispatch
+     * @tparam F
+     * @param state
+     * @param scratch macro leaves in physical DIF order
+     * @param micro_workspace scratch shared by successive micro CFFTs
+     * @param columns number of complex bins per leaf
+     * @param output_row global row in natural output order
+     * @param first_shifted_row first row that needs a one-bin rotation
+     * @param dest start of the row after its leading padding
+     */
     template <size_t micro_order, typename F>
     HWY_INLINE void execute_hybrid_leaf(const CFFTState<F>& state, F* HWY_RESTRICT scratch,
                                        F* HWY_RESTRICT micro_workspace, const size_t columns,
@@ -35,7 +51,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         const size_t macro_leaf_index = state.radix4_digit_reversal[output_row];
         F* HWY_RESTRICT macro_leaf = scratch + 2 * macro_leaf_index * columns;
 
-        // Wrapped paths need leaf bin k+1 for column k. Start one position early in the padding.
+        // start wrapped rows one element early in the padding so column k receives leaf bin k + 1
         const bool shift = output_row >= first_shifted_row;
         dest.real -= shift;
         dest.imag -= shift;
@@ -45,15 +61,14 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             execute_stockham_micro_fixed<micro_order>(state, macro_leaf, dest, micro_workspace);
         }
         if (shift) {
-            // Wrap bin zero to the final column.
+            // wrap bin zero to the last column
             dest.real[columns] = dest.real[0];
             dest.imag[columns] = dest.imag[0];
         }
     }
 
     /**
-     * execute micro CFFTs and tiled terminal transpose for the hybrid CFFT;
-     * macro input and final transpose handle direction, so every leaf uses a forward micro FFT
+     * execute forward micro CFFTs in tiles, with direction handled by the macro input and terminal transpose
      * @tparam micro_order compile-time leaf order, or 0 for runtime dispatch
      * @tparam is_forward
      * @tparam F
@@ -110,11 +125,20 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         }
     }
 
+    // use paired bands only for the first hybrid size beyond a single transpose tile
     inline constexpr size_t kRFFTPairedRows = 256;
 
     /**
-     * Fuse the forward RFFT transpose and post-pass for 256 leaves. Two mirrored bands of H+1
-     * rows fit in the existing split CFFT output workspace. Each leaf runs exactly once.
+     * fuse the forward RFFT transpose and post-processing across two mirrored bands
+     * retain one boundary row per band so each leaf runs only once
+     * @tparam micro_order compile-time leaf order, or 0 for runtime dispatch
+     * @tparam F
+     * @tparam OutPtr
+     * @param state CFFT state with P = kRFFTPairedRows leaves
+     * @param out
+     * @param scratch CFFT scratch containing the macro leaves and micro workspace
+     * @param workspace split CFFT output buffer reused for two bands of kRFFTBandRows + 1 padded rows
+     * @param w forward RFFT weights
      */
     template <size_t micro_order, typename F, typename OutPtr>
     HWY_NOINLINE void execute_rfft_paired_tail(const CFFTState<F>& state, OutPtr out, F* HWY_RESTRICT scratch,
@@ -142,13 +166,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         leaf(0, a);
         common::store_scalar<true>(out, a.real[0] + a.imag[0], F{0});
         common::store_scalar<true>(out.advance_complex(state.cfft_size), a.real[0] - a.imag[0], F{0});
-        // Logical row P is row zero one column later, including the shared center bin.
+        // logical row P in b[height] takes bins 1 through columns / 2 of row 0, including the center bin
         copy_half(b.shift(height * stride), a.shift(1));
 
         for (size_t t = 0; t < rows / 2; t += height) {
             const size_t u = rows - t - height;
-            // A[j] holds row t+j and B[j] holds row u+j. Preserve only the halves
-            // needed at the new A[0] and B[height] before reusing their old rows.
+            // a[j] and b[j] hold global rows t + j and u + j
+            // carry the high columns of a[height] and the low columns of b[0] into the next pair
             if (t != 0) {
                 copy_half(a.shift(columns / 2), a.shift(height * stride + columns / 2));
                 copy_half(b.shift(height * stride), b);
@@ -159,13 +183,14 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             }
             const bool last = u == t + height;
             if (last) {
-                // The two bands meet at row P/2. A[height] has already computed B[0].
+                // a[height] and b[0] share row P/2, so only the high columns need copying
                 copy_half(b.shift(columns / 2), a.shift(height * stride + columns / 2));
             }
             HWY_UNROLL(1)
             for (size_t j = last ? 1 : 0; j < height; ++j) {
                 leaf(u + j, b.shift(j * stride));
             }
+            // each band supplies the low columns once and the mirrored high columns once
             transpose_rfft_band<micro_order>(a, b, t, out, columns, rows, w);
             transpose_rfft_band<micro_order>(b, a, u, out, columns, rows, w);
         }
@@ -208,7 +233,12 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         }
     }
 
-    // Specialize the common leaf orders and retain the runtime fallback for other cache sizes.
+    /**
+     * dispatch the hybrid tail by micro CFFT order
+     * @tparam Func
+     * @param micro_order
+     * @param func callable specialized on the leaf order, or 0 for runtime dispatch
+     */
     template <typename Func>
     HWY_INLINE void dispatch_hybrid_order(const size_t micro_order, Func&& func) noexcept {
         switch (micro_order) {

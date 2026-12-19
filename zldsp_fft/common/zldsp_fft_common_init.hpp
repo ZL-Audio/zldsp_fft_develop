@@ -25,14 +25,14 @@ HWY_BEFORE_NAMESPACE();
 namespace zldsp::fft::HWY_NAMESPACE::common {
     namespace hn = hwy::HWY_NAMESPACE;
 
-    // DIF uses digits 0, 1, 2, -1. The last arm reuses the conjugate of the first harmonic.
+    // signed radix-4 DIF uses digits 0, 1, 2, -1 and shares the first harmonic between the odd arms
     inline constexpr size_t kMacroTwiddleHarmonics = 2;
     inline constexpr size_t kMacroTwiddleScalars = 2 * kMacroTwiddleHarmonics;
 
     struct MacroTwiddleStage {
         size_t w_stride = 0;
-        // Zero selects a dense table. Compact tables store two complex fine roots
-        // per position in SIMD blocks followed by two complex coarse roots per tile.
+        // use zero for a dense table, otherwise store two fine roots per position
+        // in SIMD blocks followed by two complex coarse roots per tile
         size_t tile_width = 0;
     };
 
@@ -43,7 +43,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      */
     template <typename F>
     [[nodiscard]] inline size_t get_macro_twiddle_tile_width() {
-        // Budget one sixth of L1 for the four fine scalars per position.
+        // budget one sixth of L1 for the fine factors
         const size_t max_tile_width = get_l1d_cache_size() / (6 * kMacroTwiddleScalars * sizeof(F));
         static constexpr size_t lanes = hn::MaxLanes(hn::ScalableTag<F>());
         return std::max(lanes, std::min<size_t>(256, std::bit_floor(max_tile_width)));
@@ -171,7 +171,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * generate dense radix-4 twiddle factors directly into SIMD blocks
      * @tparam F
      * @tparam lanes
-     * @tparam harmonics number of stored complex roots per position
+     * @tparam harmonics number of roots per position (2 for macro DIF, 3 for Stockham)
      * @param width
      * @param w
      */
@@ -327,6 +327,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                             }
                         }
                     }
+                    // use the roots at the first position of each tile as its coarse factors
                     F* coarse = w.get() + offset + kMacroTwiddleScalars * stage.tile_width;
                     generate_dense_radix4_w<F, 1, kMacroTwiddleHarmonics>(width / stage.tile_width, coarse);
                 }
@@ -350,8 +351,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             size_t index = i;
             for (size_t digit_index = 0; digit_index < num_macro_stages; ++digit_index) {
                 const size_t digit = index & 3;
-                // Physical arm 3 represents -1, so its parent bin is 4*j - 1.
-                // Carry into the next digit. The hybrid tail handles any final carry.
+                // arm 3 uses digit -1, so rewrite 4*j + 3 as 4*(j + 1) - 1
+                // the hybrid tail applies the final carry as a one-bin rotation
                 index = (index >> 2) + (digit == 3);
                 reversed_index = (reversed_index << 2) | digit;
             }

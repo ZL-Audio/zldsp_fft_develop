@@ -48,8 +48,21 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         }
     }
 
-    // Physical arms 1 and 3 use signed digits +1 and -1. Fold conjugation
-    // into the second complex multiply so both arms share the same twiddle.
+    /**
+     * store the odd arms of a radix-4 DIF butterfly using one twiddle and its conjugate
+     * @tparam reconstruct multiply coarse and fine twiddle factors in registers
+     * @tparam D
+     * @tparam F
+     * @param d
+     * @param w dense twiddles or SIMD-block fine factors
+     * @param coarse four coarse scalars for the tile, when reconstructing
+     * @param t1_r real part of x0 - x2
+     * @param t1_i imaginary part of x0 - x2
+     * @param t3_r real part of x1 - x3
+     * @param t3_i imaginary part of x1 - x3
+     * @param out1 AoSoA output for digit +1
+     * @param out3 AoSoA output for digit -1
+     */
     template <bool reconstruct, typename D, typename F>
     HWY_INLINE void ZLDSP_FFT_VECTORCALL store_macro_dif_odd_arms(
         D d, const F* HWY_RESTRICT w, const F* HWY_RESTRICT coarse,
@@ -67,6 +80,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
         const auto y3_r = hn::Sub(t1_r, t3_i);
         const auto y3_i = hn::Add(t1_i, t3_r);
+        // fold conjugation of the first harmonic into the signs of the wi terms
         const auto out3_r = hn::MulAdd(y3_i, wi, hn::Mul(y3_r, wr));
         const auto out3_i = hn::NegMulAdd(y3_r, wi, hn::Mul(y3_i, wr));
         hn::Store(out3_r, d, out3);
