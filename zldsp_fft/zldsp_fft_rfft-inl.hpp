@@ -329,7 +329,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
         }
 
         /**
-         * execute forward RFFT, combining the transpose and post-processing when all rows fit in one tile
+         * execute forward RFFT, fusing the transpose and post-processing for single tiles and paired bands
          * @tparam OutPtr
          * @param in
          * @param out
@@ -342,6 +342,13 @@ namespace zldsp::fft::HWY_NAMESPACE {
                 common::execute_hybrid_macro<true>(state_, common::AoSPtr<const F>{in}, data);
                 if (state_.num_micro_ffts <= common::kHybridTransposeTileRows) {
                     common::dispatch_hybrid_tail<true>(state_, out, data, rfft_w_.get());
+                    return;
+                }
+                if (state_.num_micro_ffts == common::kRFFTPairedRows) {
+                    const auto workspace = at(data, forward_cfft_output_);
+                    common::dispatch_hybrid_order(state_.micro_order, [&]<size_t micro_order>() HWY_ATTR {
+                        common::execute_rfft_paired_tail<micro_order>(state_, out, data, workspace, rfft_w_.get());
+                    });
                     return;
                 }
                 common::dispatch_hybrid_tail<true>(state_, out, data);

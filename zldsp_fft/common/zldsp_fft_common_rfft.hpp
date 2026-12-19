@@ -182,16 +182,19 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         });
     }
 
+    inline constexpr size_t kRFFTBandRows = 32;
+
     /**
-     * transpose a complete hybrid tile and write the final RFFT spectrum directly.
+     * Transpose paired rows and write the final RFFT spectrum directly.
      * For P rows and C columns, pair k = c*P + s with M-k = (C-1-c)*P + (P-s).
-     * The low side counts s from 1 through P. Logical row P is row 0 one column later.
+     * The low side counts s from start+1 through start+height while the high side runs backwards.
      * @tparam micro_order compile-time leaf order, or 0 to use runtime_columns
+     * @tparam band_rows rows per band, or 0 for a single tile that wraps logical row P
      */
-    template <size_t micro_order, typename F, typename OutPtr>
-    HWY_NOINLINE void transpose_rfft_single_tile(const F* HWY_RESTRICT real, const F* HWY_RESTRICT imag,
-                                                OutPtr out, const size_t runtime_columns, const size_t rows,
-                                                const F* HWY_RESTRICT w) noexcept {
+    template <size_t micro_order, size_t band_rows, typename F, typename OutPtr>
+    HWY_INLINE void transpose_rfft_rows(SoAPtr<const F> low, SoAPtr<const F> high_rows, const size_t start,
+                                        OutPtr out, const size_t runtime_columns, const size_t rows,
+                                        const F* HWY_RESTRICT w) noexcept {
         // Fixed-order leaves can address adjacent rows with constant displacements.
         static constexpr size_t padding = get_transpose_padding<F>();
         const size_t columns = micro_order == 0 ? runtime_columns : size_t{1} << micro_order;
@@ -206,19 +209,29 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         static constexpr hn::ScalableTag<F> d;
         static constexpr size_t lanes = hn::MaxLanes(d);
         static_assert(lanes == 2 || lanes == 4 || lanes == 8);
-        HWY_ASSUME(rows >= lanes && rows % lanes == 0);
+        constexpr bool single_tile = band_rows == 0;
+        const size_t height = single_tile ? rows : band_rows;
+        if constexpr (single_tile) {
+            HWY_ASSUME(rows >= lanes && rows % lanes == 0);
+        } else {
+            static_assert(band_rows % lanes == 0);
+            HWY_DASSERT(rows % band_rows == 0 && start % band_rows == 0);
+        }
         HWY_ASSUME(columns >= 4 && columns % 4 == 0);
 
         const size_t m = rows * columns;
-        common::store_scalar<true>(out, real[0] + imag[0], F{0});
-        common::store_scalar<true>(out.advance_complex(m), real[0] - imag[0], F{0});
+        if constexpr (single_tile) {
+            common::store_scalar<true>(out, low.real[0] + low.imag[0], F{0});
+            common::store_scalar<true>(out.advance_complex(m), low.real[0] - low.imag[0], F{0});
+        }
 
         for (size_t col = 0; col < columns / 2; col += 2) {
             HWY_UNROLL(1)
-            for (size_t row = 0; row < rows; row += lanes) {
+            for (size_t row = 0; row < height; row += lanes) {
                 const size_t row_offset = row * loop_stride;
-                const size_t mirror_offset = (rows - 1) * row_stride - row_offset;
-                const size_t last_offset = row + lanes == rows ? 1 : row_offset + lanes * row_stride;
+                const size_t mirror_offset = (height - 1) * row_stride - row_offset;
+                // Logical row P is row 0 one column later. Paired bands already hold this extra row.
+                const size_t last_offset = single_tile && row + lanes == rows ? 1 : row_offset + lanes * row_stride;
                 const auto transpose = [&](const F* plane, const bool high) HWY_ATTR {
                     const auto address = [&](const size_t lane) HWY_ATTR {
                         if (high) {
@@ -259,15 +272,16 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                     }
                 };
 
-                const auto low_r = transpose(real, false);
-                const auto low_i = transpose(imag, false);
-                const auto high_r = transpose(real, true);
-                const auto high_i = transpose(imag, true);
+                const auto low_r = transpose(low.real, false);
+                const auto low_i = transpose(low.imag, false);
+                const auto high_r = transpose(high_rows.real, true);
+                const auto high_i = transpose(high_rows.imag, true);
                 HWY_UNROLL(2)
                 for (size_t j = 0; j < 2; ++j) {
-                    const size_t index = (col + j) * rows + row;
+                    const size_t index = (col + j) * rows + start + row;
                     const size_t k = index + 1;
-                    const size_t w_offset = index + (index / lanes) * lanes;
+                    // index is a multiple of lanes. Each weight block holds wc followed by ws.
+                    const size_t w_offset = 2 * index;
                     const auto wc = hn::Load(d, w + w_offset);
                     const auto ws = hn::Load(d, w + w_offset + lanes);
                     store_rfft_forward_pair(d, out, k, m - k - lanes + 1, low_r[j], low_i[j],
@@ -275,6 +289,22 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 }
             }
         }
+    }
+
+    template <size_t micro_order, typename F, typename OutPtr>
+    HWY_NOINLINE void transpose_rfft_single_tile(const F* HWY_RESTRICT real, const F* HWY_RESTRICT imag,
+                                                OutPtr out, const size_t runtime_columns, const size_t rows,
+                                                const F* HWY_RESTRICT w) noexcept {
+        const SoAPtr<const F> tile{real, imag};
+        transpose_rfft_rows<micro_order, 0>(tile, tile, 0, out, runtime_columns, rows, w);
+    }
+
+    template <size_t micro_order, typename F, typename OutPtr>
+    HWY_NOINLINE void transpose_rfft_band(SoAPtr<F> low, SoAPtr<F> high, const size_t start,
+                                         OutPtr out, const size_t runtime_columns, const size_t rows,
+                                         const F* HWY_RESTRICT w) noexcept {
+        transpose_rfft_rows<micro_order, kRFFTBandRows>({low.real, low.imag}, {high.real, high.imag}, start,
+                                                        out, runtime_columns, rows, w);
     }
 
     /**

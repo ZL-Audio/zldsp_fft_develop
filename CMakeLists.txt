@@ -406,8 +406,8 @@ if(BENCHMARK_SELF_TESTS)
         endforeach()
     endif()
     if(TARGET zldsp_fft_accuracy_rfft)
-        # Cover 16 and 64 hybrid rows and the transition to multiple transpose tiles.
-        foreach(order 1 2 3 6 7 8 11 12 14 15 16 17 18 19)
+        # Cover both 256-row orders even for float with a 64 KiB L1 (orders 19 and 20).
+        foreach(order 1 2 3 6 7 8 11 12 14 15 16 17 18 19 20)
             add_test(NAME rfft_apis_order_${order} COMMAND zldsp_fft_accuracy_rfft ${order} 3)
         endforeach()
     endif()
