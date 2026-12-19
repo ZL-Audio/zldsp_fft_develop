@@ -40,6 +40,25 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         }
     }
 
+    // The high input lanes already run from M-k downwards. Restore ascending
+    // order on store, including the center bin shared by the final pair.
+    template <typename D, typename OutPtr, typename V>
+    HWY_INLINE void ZLDSP_FFT_VECTORCALL store_rfft_forward_pair(D d, OutPtr out, const size_t k, const size_t mirror,
+                                                                const V r1, const V i1, const V r2, const V i2,
+                                                                const V wc, const V ws) noexcept {
+        const auto si = hn::Add(i1, i2);
+        const auto dr = hn::Sub(r1, r2);
+
+        const auto xr_k = hn::NegMulAdd(dr, ws, hn::MulAdd(si, wc, r1));
+        const auto xi_k = hn::NegMulAdd(dr, wc, hn::NegMulAdd(si, ws, i1));
+        const auto xr_mirror = hn::MulAdd(dr, ws, hn::NegMulAdd(si, wc, r2));
+        const auto xi_mirror = hn::NegMulAdd(dr, wc, hn::NegMulAdd(si, ws, i2));
+
+        common::store_complex<true>(d, out.advance_complex(k), xr_k, xi_k);
+        common::store_complex<true>(d, out.advance_complex(mirror),
+                                    reverse_rfft_bins(d, xr_mirror), reverse_rfft_bins(d, xi_mirror));
+    }
+
     /**
      * execute RFFT forward post-processing, with a given SIMD tag;
      * pairs k with M - k for packed CFFT length M, reversing the high block around the arithmetic,
@@ -83,27 +102,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             const auto wc = hn::Load(d, &w[b * lanes * 2]);
             const auto ws = hn::Load(d, &w[b * lanes * 2 + lanes]);
 
-            const auto si = hn::Add(i1, i2);
-            const auto dr = hn::Sub(r1, r2);
-
-            const auto xr_tmp = hn::MulAdd(si, wc, r1);
-            const auto xr_k = hn::NegMulAdd(dr, ws, xr_tmp);
-            const auto xi_tmp = hn::NegMulAdd(si, ws, i1);
-            const auto xi_k = hn::NegMulAdd(dr, wc, xi_tmp);
-
-            const auto xr_mirror_tmp = hn::NegMulAdd(si, wc, r2);
-            const auto xr_mirror = hn::MulAdd(dr, ws, xr_mirror_tmp);
-            const auto xi_mirror_tmp = hn::NegMulAdd(si, ws, i2);
-            const auto xi_mirror = hn::NegMulAdd(dr, wc, xi_mirror_tmp);
-
-            common::store_complex<true>(d, out.advance_complex(k),
-                                        xr_k, xi_k);
-
-            const auto xr_mirror_reversed = reverse_rfft_bins(d, xr_mirror);
-            const auto xi_mirror_reversed = reverse_rfft_bins(d, xi_mirror);
-
-            common::store_complex<true>(d, out.advance_complex(cfft_size - k - lanes + 1),
-                                        xr_mirror_reversed, xi_mirror_reversed);
+            store_rfft_forward_pair(d, out, k, cfft_size - k - lanes + 1, r1, i1, r2, i2, wc, ws);
         }
     }
 
@@ -163,22 +162,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
             const auto wc = hn::Load(d, &w[b * lanes * 2]);
             const auto ws = hn::Load(d, &w[b * lanes * 2 + lanes]);
-            const auto si = hn::Add(i1, i2);
-            const auto dr = hn::Sub(r1, r2);
-
-            const auto xr_tmp = hn::MulAdd(si, wc, r1);
-            const auto xr_k = hn::NegMulAdd(dr, ws, xr_tmp);
-            const auto xi_tmp = hn::NegMulAdd(si, ws, i1);
-            const auto xi_k = hn::NegMulAdd(dr, wc, xi_tmp);
-
-            const auto xr_mirror_tmp = hn::NegMulAdd(si, wc, r2);
-            const auto xr_mirror = hn::MulAdd(dr, ws, xr_mirror_tmp);
-            const auto xi_mirror_tmp = hn::NegMulAdd(si, ws, i2);
-            const auto xi_mirror = hn::NegMulAdd(dr, wc, xi_mirror_tmp);
-
-            common::store_complex<true>(d, buffer.advance_complex(k), xr_k, xi_k);
-            common::store_complex<true>(d, buffer.advance_complex(mirror),
-                                        reverse_rfft_bins(d, xr_mirror), reverse_rfft_bins(d, xi_mirror));
+            store_rfft_forward_pair(d, buffer, k, mirror, r1, i1, r2, i2, wc, ws);
         }
     }
 
@@ -196,6 +180,101 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         dispatch_rfft_tag<F>(cfft_order, [&](auto d) HWY_ATTR {
             execute_rfft_forward_post_inplace_internal(d, buffer, cfft_order, w);
         });
+    }
+
+    /**
+     * transpose a complete hybrid tile and write the final RFFT spectrum directly.
+     * For P rows and C columns, pair k = c*P + s with M-k = (C-1-c)*P + (P-s).
+     * The low side counts s from 1 through P. Logical row P is row 0 one column later.
+     * @tparam micro_order compile-time leaf order, or 0 to use runtime_columns
+     */
+    template <size_t micro_order, typename F, typename OutPtr>
+    HWY_NOINLINE void transpose_rfft_single_tile(const F* HWY_RESTRICT real, const F* HWY_RESTRICT imag,
+                                                OutPtr out, const size_t runtime_columns, const size_t rows,
+                                                const F* HWY_RESTRICT w) noexcept {
+        // Fixed-order leaves can address adjacent rows with constant displacements.
+        static constexpr size_t padding = get_transpose_padding<F>();
+        const size_t columns = micro_order == 0 ? runtime_columns : size_t{1} << micro_order;
+        const size_t row_stride = columns + padding;
+        HWY_DASSERT(columns == runtime_columns);
+
+        // A constant loop stride makes Apple Clang prefetch up to 14 streams on NEON.
+        // Keep the loop step dynamic there while retaining fixed offsets within each group.
+        const size_t loop_stride = (HWY_TARGET & HWY_ALL_NEON) != 0 ? runtime_columns + padding : row_stride;
+
+        // Each column supplies one full vector of bins and matching weights.
+        static constexpr hn::ScalableTag<F> d;
+        static constexpr size_t lanes = hn::MaxLanes(d);
+        static_assert(lanes == 2 || lanes == 4 || lanes == 8);
+        HWY_ASSUME(rows >= lanes && rows % lanes == 0);
+        HWY_ASSUME(columns >= 4 && columns % 4 == 0);
+
+        const size_t m = rows * columns;
+        common::store_scalar<true>(out, real[0] + imag[0], F{0});
+        common::store_scalar<true>(out.advance_complex(m), real[0] - imag[0], F{0});
+
+        for (size_t col = 0; col < columns / 2; col += 2) {
+            HWY_UNROLL(1)
+            for (size_t row = 0; row < rows; row += lanes) {
+                const size_t row_offset = row * loop_stride;
+                const size_t mirror_offset = (rows - 1) * row_stride - row_offset;
+                const size_t last_offset = row + lanes == rows ? 1 : row_offset + lanes * row_stride;
+                const auto transpose = [&](const F* plane, const bool high) HWY_ATTR {
+                    const auto address = [&](const size_t lane) HWY_ATTR {
+                        if (high) {
+                            // Descending rows put the mirrored bins in matching SIMD lanes.
+                            return plane + (mirror_offset - lane * row_stride) + (columns - col - 2);
+                        }
+                        const size_t offset = lane == lanes - 1 ? last_offset : row_offset + (lane + 1) * row_stride;
+                        return plane + offset + col;
+                    };
+
+                    const hn::CappedTag<F, 2> d2;
+                    const auto load = [&](const size_t lane) HWY_ATTR { return hn::LoadU(d2, address(lane)); };
+                    if constexpr (lanes == 8) {
+                        // AVX2 float. Transpose rows 0-3 and 4-7 in parallel in the two 128-bit halves.
+                        const hn::Half<decltype(d)> d4;
+                        const auto rows01 = hn::Combine(d4, load(1), load(0));
+                        const auto rows23 = hn::Combine(d4, load(3), load(2));
+                        const auto rows45 = hn::Combine(d4, load(5), load(4));
+                        const auto rows67 = hn::Combine(d4, load(7), load(6));
+                        const auto a = hn::Combine(d, rows45, rows01);
+                        const auto b = hn::Combine(d, rows67, rows23);
+                        const auto even = hn::InterleaveLower(d, a, b);
+                        const auto odd = hn::InterleaveUpper(d, a, b);
+                        return std::array{hn::InterleaveLower(d, even, odd), hn::InterleaveUpper(d, even, odd)};
+                    } else if constexpr (lanes == 2) {
+                        const auto a = load(0);
+                        const auto b = load(1);
+                        return std::array{hn::InterleaveLower(d, a, b), hn::InterleaveUpper(d, a, b)};
+                    } else if constexpr (sizeof(F) == 8) {
+                        // Interleave works within each 128-bit half.
+                        const auto even = hn::Combine(d, load(2), load(0));
+                        const auto odd = hn::Combine(d, load(3), load(1));
+                        return std::array{hn::InterleaveLower(d, even, odd), hn::InterleaveUpper(d, even, odd)};
+                    } else {
+                        const auto lo = hn::Combine(d, load(1), load(0));
+                        const auto hi = hn::Combine(d, load(3), load(2));
+                        return std::array{hn::ConcatEven(d, hi, lo), hn::ConcatOdd(d, hi, lo)};
+                    }
+                };
+
+                const auto low_r = transpose(real, false);
+                const auto low_i = transpose(imag, false);
+                const auto high_r = transpose(real, true);
+                const auto high_i = transpose(imag, true);
+                HWY_UNROLL(2)
+                for (size_t j = 0; j < 2; ++j) {
+                    const size_t index = (col + j) * rows + row;
+                    const size_t k = index + 1;
+                    const size_t w_offset = index + (index / lanes) * lanes;
+                    const auto wc = hn::Load(d, w + w_offset);
+                    const auto ws = hn::Load(d, w + w_offset + lanes);
+                    store_rfft_forward_pair(d, out, k, m - k - lanes + 1, low_r[j], low_i[j],
+                                            high_r[1 - j], high_i[1 - j], wc, ws);
+                }
+            }
+        }
     }
 
     /**

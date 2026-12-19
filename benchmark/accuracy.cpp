@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <bit>
 #include <cstdio>
 #include <cstring>
@@ -263,7 +264,15 @@ namespace zlbenchmark {
                 test.reset();
                 baseline.reset();
                 test.execute();
-                baseline.execute();
+                if constexpr (Case::real && !Case::backward && !Case::magnitude) {
+                    // An in-place reference forces separate post-processing even when
+                    // both disjoint output layouts use the single-tile transpose.
+                    auto* packed = reinterpret_cast<F*>(baseline.spectrum.data());
+                    std::copy(baseline.time.begin(), baseline.time.end(), packed);
+                    baseline.fft.forward(packed, baseline.spectrum.data());
+                } else {
+                    baseline.execute();
+                }
                 auto expected = case_output(baseline);
                 if constexpr (Case::magnitude)
                     for (auto& value : expected)

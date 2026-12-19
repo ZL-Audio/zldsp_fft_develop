@@ -12,6 +12,7 @@
 
 #include "zldsp_fft_common_init.hpp"
 #include "zldsp_fft_common_macro_dif.hpp"
+#include "zldsp_fft_common_rfft.hpp"
 #include "zldsp_fft_common_stockham.hpp"
 #include "zldsp_fft_common_transpose.hpp"
 
@@ -30,9 +31,11 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * @param state
      * @param out
      * @param scratch [macro leaves] [tile real] [tile imag] [micro workspace shared by successive rows]
+     * @param rfft_w forward post-processing weights when all rows fit in a single tile
      */
     template <size_t micro_order, bool is_forward, typename F, typename OutPtr>
-    HWY_NOINLINE void execute_hybrid_tail(const CFFTState<F>& state, OutPtr out, F* HWY_RESTRICT scratch) noexcept {
+    HWY_NOINLINE void execute_hybrid_tail(const CFFTState<F>& state, OutPtr out, F* HWY_RESTRICT scratch,
+                                         const F* rfft_w) noexcept {
         static_assert(micro_order == 0 || (micro_order >= 8 && micro_order <= 11));
         const size_t micro_fft_size = [&]() {
             if constexpr (micro_order == 0) {
@@ -81,6 +84,14 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 }
             }
 
+            if constexpr (is_forward) {
+                if (rfft_w != nullptr) {
+                    HWY_DASSERT(num_tile_rows == state.num_micro_ffts);
+                    transpose_rfft_single_tile<micro_order>(transpose_tile_r + padding, transpose_tile_i + padding,
+                                                            out, micro_fft_size, num_tile_rows, rfft_w);
+                    return;
+                }
+            }
             transpose_hybrid_tile<is_forward>(state, transpose_tile_r + padding, transpose_tile_i + padding, out,
                                               micro_fft_size, micro_fft_size_padded,
                                               tile_row_begin, num_tile_rows);
@@ -132,24 +143,26 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * @param state
      * @param out
      * @param scratch aligned scratch of at least state.scratch_size elements
+     * @param rfft_w optional forward RFFT weights for the single-tile transpose
      */
     template <bool is_forward, typename F, typename OutPtr>
-    HWY_INLINE void dispatch_hybrid_tail(const CFFTState<F>& state, OutPtr out, F* HWY_RESTRICT scratch) noexcept {
+    HWY_INLINE void dispatch_hybrid_tail(const CFFTState<F>& state, OutPtr out, F* HWY_RESTRICT scratch,
+                                        const F* rfft_w = nullptr) noexcept {
         switch (state.micro_order) {
         case 8:
-            execute_hybrid_tail<8, is_forward>(state, out, scratch);
+            execute_hybrid_tail<8, is_forward>(state, out, scratch, rfft_w);
             return;
         case 9:
-            execute_hybrid_tail<9, is_forward>(state, out, scratch);
+            execute_hybrid_tail<9, is_forward>(state, out, scratch, rfft_w);
             return;
         case 10:
-            execute_hybrid_tail<10, is_forward>(state, out, scratch);
+            execute_hybrid_tail<10, is_forward>(state, out, scratch, rfft_w);
             return;
         case 11:
-            execute_hybrid_tail<11, is_forward>(state, out, scratch);
+            execute_hybrid_tail<11, is_forward>(state, out, scratch, rfft_w);
             return;
         default:
-            execute_hybrid_tail<0, is_forward>(state, out, scratch);
+            execute_hybrid_tail<0, is_forward>(state, out, scratch, rfft_w);
             return;
         }
     }
