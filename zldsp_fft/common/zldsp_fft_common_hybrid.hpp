@@ -272,6 +272,34 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             execute_hybrid_tail<micro_order, is_forward>(state, out, scratch, rfft_w);
         });
     }
+
+    /**
+     * select the forward RFFT transpose and post-processing after the hybrid macro pass
+     * @tparam F
+     * @tparam OutPtr
+     * @param state
+     * @param out spectrum buffer available for output reuse
+     * @param scratch CFFT scratch containing the macro leaves
+     * @param workspace split CFFT output buffer available for paired bands
+     * @param rfft_w forward RFFT weights
+     */
+    template <typename F, typename OutPtr>
+    HWY_INLINE void dispatch_hybrid_rfft_forward_tail(const CFFTState<F>& state, OutPtr out, F* scratch,
+                                                     SoAPtr<F> workspace, const F* rfft_w) noexcept {
+        if (state.num_micro_ffts <= kHybridTransposeTileRows) {
+            dispatch_hybrid_tail<true>(state, out, scratch, rfft_w);
+            return;
+        }
+        if (state.num_micro_ffts == kRFFTPairedRows) {
+            // the fused transpose writes directly to out, leaving the split CFFT buffer free for both bands
+            dispatch_hybrid_order(state.micro_order, [&]<size_t micro_order>() HWY_ATTR {
+                execute_rfft_paired_tail<micro_order>(state, out, scratch, workspace, rfft_w);
+            });
+            return;
+        }
+        dispatch_hybrid_tail<true>(state, out, scratch);
+        execute_rfft_forward_post_inplace(out, state.cfft_order, rfft_w);
+    }
 }
 
 HWY_AFTER_NAMESPACE();

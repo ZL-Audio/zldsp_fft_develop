@@ -203,6 +203,49 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     inline constexpr size_t kRFFTBandRows = 32;
 
     /**
+     * load two adjacent values per row and transpose them into two SIMD columns
+     * @tparam F
+     * @tparam Address
+     * @param address callable returning the first value's address for a given lane
+     * @return one vector per column in the row order supplied by address
+     */
+    template <typename F, typename Address>
+    [[nodiscard]] HWY_INLINE auto load_rfft_columns(const Address& address) noexcept {
+        static constexpr hn::ScalableTag<F> d;
+        static constexpr size_t lanes = hn::MaxLanes(d);
+        static_assert(lanes == 2 || lanes == 4 || lanes == 8);
+
+        const hn::CappedTag<F, 2> d2;
+        const auto load = [&](const size_t lane) HWY_ATTR { return hn::LoadU(d2, address(lane)); };
+        if constexpr (lanes == 8) {
+            // transpose rows 0..3 and 4..7 in parallel in the two AVX2 halves
+            const hn::Half<decltype(d)> d4;
+            const auto rows01 = hn::Combine(d4, load(1), load(0));
+            const auto rows23 = hn::Combine(d4, load(3), load(2));
+            const auto rows45 = hn::Combine(d4, load(5), load(4));
+            const auto rows67 = hn::Combine(d4, load(7), load(6));
+            const auto a = hn::Combine(d, rows45, rows01);
+            const auto b = hn::Combine(d, rows67, rows23);
+            const auto even = hn::InterleaveLower(d, a, b);
+            const auto odd = hn::InterleaveUpper(d, a, b);
+            return std::array{hn::InterleaveLower(d, even, odd), hn::InterleaveUpper(d, even, odd)};
+        } else if constexpr (lanes == 2) {
+            const auto a = load(0);
+            const auto b = load(1);
+            return std::array{hn::InterleaveLower(d, a, b), hn::InterleaveUpper(d, a, b)};
+        } else if constexpr (sizeof(F) == 8) {
+            // group even and odd rows separately so each 128-bit half interleaves adjacent rows
+            const auto even = hn::Combine(d, load(2), load(0));
+            const auto odd = hn::Combine(d, load(3), load(1));
+            return std::array{hn::InterleaveLower(d, even, odd), hn::InterleaveUpper(d, even, odd)};
+        } else {
+            const auto lo = hn::Combine(d, load(1), load(0));
+            const auto hi = hn::Combine(d, load(3), load(2));
+            return std::array{hn::ConcatEven(d, hi, lo), hn::ConcatOdd(d, hi, lo)};
+        }
+    }
+
+    /**
      * transpose mirrored rows and write the forward RFFT spectrum directly
      * for P rows and C columns, pair k = c*P + s with M - k = (C - 1 - c)*P + (P - s)
      * where M = P*C and s runs from start + 1 through start + height
@@ -234,7 +277,6 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
         static constexpr hn::ScalableTag<F> d;
         static constexpr size_t lanes = hn::MaxLanes(d);
-        static_assert(lanes == 2 || lanes == 4 || lanes == 8);
         constexpr bool single_tile = band_rows == 0;
         const size_t height = single_tile ? rows : band_rows;
         if constexpr (single_tile) {
@@ -269,34 +311,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                         return plane + offset + col;
                     };
 
-                    const hn::CappedTag<F, 2> d2;
-                    const auto load = [&](const size_t lane) HWY_ATTR { return hn::LoadU(d2, address(lane)); };
-                    if constexpr (lanes == 8) {
-                        // transpose rows 0..3 and 4..7 in parallel in the two AVX2 halves
-                        const hn::Half<decltype(d)> d4;
-                        const auto rows01 = hn::Combine(d4, load(1), load(0));
-                        const auto rows23 = hn::Combine(d4, load(3), load(2));
-                        const auto rows45 = hn::Combine(d4, load(5), load(4));
-                        const auto rows67 = hn::Combine(d4, load(7), load(6));
-                        const auto a = hn::Combine(d, rows45, rows01);
-                        const auto b = hn::Combine(d, rows67, rows23);
-                        const auto even = hn::InterleaveLower(d, a, b);
-                        const auto odd = hn::InterleaveUpper(d, a, b);
-                        return std::array{hn::InterleaveLower(d, even, odd), hn::InterleaveUpper(d, even, odd)};
-                    } else if constexpr (lanes == 2) {
-                        const auto a = load(0);
-                        const auto b = load(1);
-                        return std::array{hn::InterleaveLower(d, a, b), hn::InterleaveUpper(d, a, b)};
-                    } else if constexpr (sizeof(F) == 8) {
-                        // group even and odd rows separately so each 128-bit half interleaves adjacent rows
-                        const auto even = hn::Combine(d, load(2), load(0));
-                        const auto odd = hn::Combine(d, load(3), load(1));
-                        return std::array{hn::InterleaveLower(d, even, odd), hn::InterleaveUpper(d, even, odd)};
-                    } else {
-                        const auto lo = hn::Combine(d, load(1), load(0));
-                        const auto hi = hn::Combine(d, load(3), load(2));
-                        return std::array{hn::ConcatEven(d, hi, lo), hn::ConcatOdd(d, hi, lo)};
-                    }
+                    return load_rfft_columns<F>(address);
                 };
 
                 const auto low_r = transpose(low.real, false);

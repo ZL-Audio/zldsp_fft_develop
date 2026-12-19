@@ -340,20 +340,8 @@ namespace zldsp::fft::HWY_NAMESPACE {
             F* data = check_scratch(scratch);
             if (state_.num_macro_stages != 0 && reuse_outputs_ && !forward_buffers_overlap(in, out)) {
                 common::execute_hybrid_macro<true>(state_, common::AoSPtr<const F>{in}, data);
-                if (state_.num_micro_ffts <= common::kHybridTransposeTileRows) {
-                    common::dispatch_hybrid_tail<true>(state_, out, data, rfft_w_.get());
-                    return;
-                }
-                if (state_.num_micro_ffts == common::kRFFTPairedRows) {
-                    // the fused transpose writes directly to out, leaving the split CFFT buffer free for both bands
-                    const auto workspace = at(data, forward_cfft_output_);
-                    common::dispatch_hybrid_order(state_.micro_order, [&]<size_t micro_order>() HWY_ATTR {
-                        common::execute_rfft_paired_tail<micro_order>(state_, out, data, workspace, rfft_w_.get());
-                    });
-                    return;
-                }
-                common::dispatch_hybrid_tail<true>(state_, out, data);
-                common::execute_rfft_forward_post_inplace(out, state_.cfft_order, rfft_w_.get());
+                common::dispatch_hybrid_rfft_forward_tail(state_, out, data, at(data, forward_cfft_output_),
+                                                          rfft_w_.get());
                 return;
             }
             const auto forward_cfft_output = at(data, forward_cfft_output_);
