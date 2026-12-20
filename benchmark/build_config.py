@@ -3,6 +3,7 @@
 import os
 import platform
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,6 +83,9 @@ def build_benchmark(algorithm, benchmark_type, use_avx2=False, use_double=False,
         command.append(f"-DARMPL_DIR={os.environ['ARMPL_DIR']}")
     if to_print:
         print(f"Building {benchmark_type}: {algorithm}, {precision}, {isa}", flush=True)
-    run_command(command)
+    configured = run_command(command)
+    for line in configured.stdout.splitlines():
+        if line.startswith("-- FFTW_MEASURE timer:"):
+            print(line[3:], file=sys.stderr, flush=True)
     run_command(["cmake", "--build", build_dir, "--target", target, "--config", "Release", "--parallel"])
     return benchmark_executable(build_dir, target)

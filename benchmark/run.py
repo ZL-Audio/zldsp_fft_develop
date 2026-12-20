@@ -1,14 +1,18 @@
-"""Build and run FFT accuracy, throughput, and paired commit comparisons."""
+"""Run FFT accuracy and throughput checks, prepare FFTW plans, or compare commits."""
 
 import argparse
 import json
 import math
+import os
+import platform
+import re
 import shutil
 import statistics
 import subprocess
 import sys
 import tarfile
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 from build_config import ALGOS, ROOT, build_benchmark, get_algo_list, run_command
@@ -18,6 +22,7 @@ REQUIRED_SUBMODULES = ("google/benchmark", "google/highway")
 DIRECTIONS = ("forward", "backward", "convolve", "roundtrip")
 DEFAULT_MIN_TIME0 = 0.5
 DEFAULT_MIN_TIME1 = 5.0
+FFTW_WISDOM_MODES = ("auto", "only", "off")
 METRICS = {
     "throughput": (("mflops", "MFLOPS (higher is faster)", ".1f"),),
     "accuracy": (("relative_rmse", "Relative RMSE (lower is better)", ".3e"),
@@ -126,14 +131,81 @@ def parse_throughput(data, kind, n0, n1, all_apis=False):
     return rows
 
 
+def cpu_model():
+    """PACE jobs can share a filesystem across several different CPU models."""
+    try:
+        if sys.platform == "darwin":
+            return run_command(["sysctl", "-n", "machdep.cpu.brand_string"]).stdout.strip() or platform.node()
+        if sys.platform.startswith("linux"):
+            # /proc/cpuinfo can include CPUs outside a Slurm allocation. The
+            # PACE launcher sets the measurement affinity before calling us.
+            allowed = os.sched_getaffinity(0)
+            selected = False
+            with open("/proc/cpuinfo") as info:
+                for line in info:
+                    key, _, value = line.partition(":")
+                    key, value = key.strip(), value.strip()
+                    if key == "processor":
+                        selected = value.isdecimal() and int(value) in allowed
+                    elif selected and key == "model name" and value:
+                        return value
+    except (OSError, RuntimeError):
+        pass
+    return platform.node()
+
+
+def fftw_wisdom_dir(args):
+    # Share wisdom across rebuilds. FFTW checks both directions on import.
+    machine = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{platform.system()}-{platform.machine()}-{cpu_model()}")
+    precision = "double" if args.double else "float"
+    isa = "avx2" if args.avx2 else "sse2" if args.sse2 else "default"
+    directory = args.fftw_wisdom_dir.expanduser().resolve() / machine / f"{args.kind}-{precision}-{isa}"
+    print(f"FFTW wisdom directory: {directory}", file=sys.stderr, flush=True)
+    return directory
+
+
+@contextmanager
+def fftw_wisdom(directory, order, mode):
+    if directory is None:
+        yield []
+        return
+    path = directory / f"{order}.wisdom"
+    options = [f"--fftw-wisdom-in={path}"]
+    if mode == "only":
+        yield options
+    else:
+        # Publish a complete file atomically, even with concurrent Slurm jobs.
+        # FFTW writes the staged file only when it actually had to plan.
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=directory) as temporary:
+            staged = Path(temporary) / path.name
+            yield [*options, f"--fftw-wisdom-out={staged}"]
+            if staged.exists():
+                staged.replace(path)
+                print(f"Saved FFTW wisdom for order {order}", file=sys.stderr, flush=True)
+                return
+    print(f"Reused FFTW wisdom for order {order}", file=sys.stderr, flush=True)
+
+
+def fftw_measure(args):
+    print(f"Preparing {args.kind.upper()} fftw3, orders {args.n0}-{args.n1}...", file=sys.stderr, flush=True)
+    executable = build_benchmark("fftw3", f"throughput_{args.kind}", args.avx2, args.double,
+                                 use_sse2=args.sse2, artifacts_dir=args.artifacts_dir, skip_build=args.skip_build)
+    directory = fftw_wisdom_dir(args)
+    for order in range(args.n0, args.n1 + 1):
+        print(f"Preparing FFTW {args.kind.upper()} plans for order {order}...", file=sys.stderr, flush=True)
+        with fftw_wisdom(directory, order, "auto") as options:
+            run_command([executable, order, order, "--fftw-plan-only", *options])
+
+
 def run_throughput(executable, kind, n0, n1, all_apis=False, repeats=3,
-                   min_time0=DEFAULT_MIN_TIME0, min_time1=DEFAULT_MIN_TIME1):
+                   min_time0=DEFAULT_MIN_TIME0, min_time1=DEFAULT_MIN_TIME1, *, fftw_options=()):
     selected = sorted(case_keys(kind, all_apis, convolve_baselines=True))
     case_filter = ("^(" + "|".join(f"{direction}/{api}" for direction, api in selected)
                    + ")/[0-9]+(/min_time:[^/]+)?$")
     # Override an environment-supplied iteration count; each case's MinTime
     # takes precedence over this global seconds setting.
-    result = run_command([executable, n0, n1, f"--min-time0={min_time0}", f"--min-time1={min_time1}",
+    result = run_command([executable, n0, n1, *fftw_options, f"--min-time0={min_time0}", f"--min-time1={min_time1}",
                           "--benchmark_format=json",
                           f"--benchmark_filter={case_filter}", "--benchmark_enable_random_interleaving=false",
                           f"--benchmark_repetitions={repeats}", f"--benchmark_min_time={min_time0}s"])
@@ -144,8 +216,10 @@ def run_throughput(executable, kind, n0, n1, all_apis=False, repeats=3,
 def validate_args(parser, args):
     if not 1 <= args.n0 <= args.n1 <= 30:
         parser.error("orders must satisfy 1 <= n0 <= n1 <= 30")
-    if args.repeats < 1:
+    if getattr(args, "repeats", 1) < 1:
         parser.error("--repeats must be positive")
+    if args.operation == "throughput" and args.fftw_wisdom not in FFTW_WISDOM_MODES:
+        parser.error("BENCH_FFTW_WISDOM must be auto, only or off")
     for name in ("min_time0", "min_time1", "threshold"):
         value = getattr(args, name, None)
         if value is not None and (not math.isfinite(value) or value <= 0):
@@ -273,6 +347,9 @@ def throughput(args):
     if args.build_only:
         print("Builds complete. Use --skip-build with the same library, precision, ISA and artifacts options to measure.")
         return
+    wisdom = None
+    if "fftw3" in executables and args.fftw_wisdom != "off":
+        wisdom = fftw_wisdom_dir(args)
     rows = []
     for order in range(args.n0, args.n1 + 1):
         min_time = min_time_for_order(order, args.n0, args.n1, args.min_time0, args.min_time1)
@@ -280,8 +357,9 @@ def throughput(args):
             print(f"Measuring {kind.upper()} {algorithm}, order {order} "
                   f"({args.repeats} repetitions, minimum {min_time:g}s per case/repetition)...",
                   file=sys.stderr, flush=True)
-            results = run_throughput(executable, kind, order, order, all_apis, args.repeats,
-                                     min_time, min_time)
+            with fftw_wisdom(wisdom if algorithm == "fftw3" else None, order, args.fftw_wisdom) as options:
+                results = run_throughput(executable, kind, order, order, all_apis, args.repeats,
+                                         min_time, min_time, fftw_options=options)
             for row in results:
                 row["library"] = algorithm
             rows.extend(results)
@@ -502,6 +580,7 @@ def parse_args(argv=None):
     for operation, handler, description in (
         ("accuracy", accuracy, "Check libraries against FLINT/Arb or check zldsp API agreement"),
         ("throughput", throughput, "Measure libraries or zldsp APIs in both directions"),
+        ("fftw-measure", fftw_measure, "Cache FFTW_MEASURE plans in both directions without timing transforms"),
         ("compare", compare, "Compare throughput before/after a commit"),
     ):
         command = commands.add_parser(operation, help=description, description=description)
@@ -515,11 +594,23 @@ def parse_args(argv=None):
         command.add_argument("--double", action="store_true", help="Use double precision")
         command.add_argument("--artifacts-dir", type=Path, metavar="DIR",
                              help="Root for build artifacts and temporary comparison files "
-                                  "(default: <repo>/build_fft for accuracy/throughput, system temp for compare)")
+                                  "(default: <repo>/build_fft, system temp for compare)")
+        if operation in ("fftw-measure", "throughput"):
+            command.add_argument("--fftw-wisdom-dir", type=Path, metavar="DIR",
+                                 default=os.environ.get("BENCH_FFTW_WISDOM_DIR", ROOT / "build_fft" / "fftw-wisdom"),
+                                 help="FFTW plan cache root (default: BENCH_FFTW_WISDOM_DIR or "
+                                      "<repo>/build_fft/fftw-wisdom)")
+        if operation == "fftw-measure":
+            command.add_argument("--skip-build", action="store_true", help="Use an existing FFTW throughput binary")
+            continue
         command.add_argument("--json", type=Path, help="Save structured results to this file")
         scope = command.add_mutually_exclusive_group()
         scope.add_argument("--apis", action="store_true", help="Compare every zldsp API")
         if operation == "throughput":
+            command.add_argument("--fftw-wisdom", choices=FFTW_WISDOM_MODES,
+                                 default=os.environ.get("BENCH_FFTW_WISDOM", "auto"),
+                                 help="Reuse and save FFTW_MEASURE plans (auto), require cached plans (only), "
+                                      "or plan from scratch without caching (off). Default: BENCH_FFTW_WISDOM or auto")
             scope.add_argument("--libraries", nargs="+", choices=ALGOS,
                                help="Libraries to measure (default: zldsp)")
             scope.add_argument("--standard-libraries", action="store_true",
@@ -552,7 +643,7 @@ def parse_args(argv=None):
             command.add_argument("--current", default="HEAD", help="New revision (default: HEAD)")
             command.add_argument("--previous", default="HEAD^", help="Baseline revision (default: HEAD^)")
     args = parser.parse_args(argv)
-    if args.operation != "accuracy":
+    if args.operation in ("throughput", "compare"):
         if args.min_time is not None:
             if args.min_time0 is not None or args.min_time1 is not None:
                 parser.error("--min-time cannot be combined with --min-time0 or --min-time1")

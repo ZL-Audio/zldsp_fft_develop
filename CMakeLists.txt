@@ -267,6 +267,33 @@ if(ENABLE_FFTW3 OR ENABLE_FFTW3_ESTIMATE OR ZLDSP_LIBRARY_ACCURACY_TARGETS)
         set(ENABLE_SSE2 OFF CACHE BOOL "" FORCE)
     endif()
     add_subdirectory(fftw3_impl/fftw3 EXCLUDE_FROM_ALL)
+    # set FFTW3 timing
+    if(ENABLE_FFTW3 AND ZLDSP_ARM AND (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+            include(CheckCSourceRuns)
+            check_c_source_runs("
+                #include <stdint.h>
+                #define HAVE_ARMV8_CNTVCT_EL0 1
+                #include \"${CMAKE_CURRENT_SOURCE_DIR}/fftw3_impl/fftw3/kernel/cycle.h\"
+                int main(void) {
+                    const ticks start = getticks();
+                    for (int i = 0; i < 10000; ++i)
+                        if (getticks() > start) return 0;
+                    return 1;
+                }
+            " ZLDSP_FFTW_CNTVCT_EL0)
+        endif()
+        if(APPLE AND HAVE_MACH_MACH_TIME_H AND HAVE_MACH_ABSOLUTE_TIME)
+            target_compile_definitions(${FFTW_TARGET} PRIVATE HAVE_MACH_MACH_TIME_H=1)
+            message(STATUS "FFTW_MEASURE timer: mach_absolute_time")
+        elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ZLDSP_FFTW_CNTVCT_EL0)
+            target_compile_definitions(${FFTW_TARGET} PRIVATE HAVE_ARMV8_CNTVCT_EL0=1)
+            message(STATUS "FFTW_MEASURE timer: CNTVCT_EL0")
+        else()
+            target_compile_definitions(${FFTW_TARGET} PRIVATE WITH_SLOW_TIMER=1)
+            message(STATUS "FFTW_MEASURE timer: portable slow timer")
+        endif()
+    endif()
     get_target_property(fftw_defs ${FFTW_TARGET} COMPILE_DEFINITIONS)
     if(fftw_defs)
         list(REMOVE_ITEM fftw_defs "/bigobj")

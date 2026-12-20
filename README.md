@@ -15,7 +15,7 @@ git submodule update --init
 Run all benchmarks via a single CLI (`1 <= n0 <= n1 <= 30`, FFT size `N = 2^order`):
 
 ```console
-python3 benchmark/run.py <accuracy|throughput|compare> <cfft|rfft> <n0> <n1> [options]
+python3 benchmark/run.py <accuracy|throughput|fftw-measure|compare> <cfft|rfft> <n0> <n1> [options]
 ```
 
 ### Common Options
@@ -57,6 +57,30 @@ python3 benchmark/run.py throughput rfft 5 20 --apis
 - **Spectrum formats** follow each benchmark wrapper. PFFFT RFFT times the ordered API in both directions for float and double, with DC and Nyquist packed in the first pair. PFFFT CFFT uses unordered spectra. vDSP uses split buffers.
 - **Timing & builds**: Per-repetition duration scales exponentially from `--min-time0` (`0.5`s at `n0`) to `--min-time1` (`5`s at `n1`), or fixed via `--min-time <s>`. Use `--build-only` or `--skip-build` to decouple building from timing.
 - **Metrics**: Reports nominal **MFLOPS** from median single-call times across `--repeats` runs (`5*N*log2(N)` for CFFT, `2.5*N*log2(N)` for RFFT).
+
+#### Reusing FFTW plans
+
+`throughput` automatically saves [FFTW wisdom](https://www.fftw.org/fftw3_doc/Words-of-Wisdom_002dSaving-Plans.html) for `fftw3`, including in `--all-libraries` runs. The first run searches for plans outside the timed loop. Later processes reconstruct both directions from disk. The `fftw3_estimate` and ArmPL benchmarks, accuracy checks and commit comparisons never read this cache.
+
+To move the search to a separate step, run `fftw-measure` on the benchmark CPU. For example, these commands prepare and then benchmark single-precision AVX2 RFFTs.
+
+```console
+python3 benchmark/run.py fftw-measure rfft 5 25 --avx2
+python3 benchmark/run.py throughput rfft 5 25 --avx2 --libraries fftw3 --skip-build --fftw-wisdom only
+```
+
+Add `--double` to both commands for double precision. On Arm, omit `--avx2`. If the throughput binary is already built, `fftw-measure` also accepts `--skip-build` and the matching `--artifacts-dir`. A planning run saves each completed order, so you can resume an interrupted run with the same command.
+
+- `--fftw-wisdom auto` (default) checks both directions with `FFTW_WISDOM_ONLY` and measures missing or incompatible plans. `only` fails on a miss. `off` plans from scratch without reading or writing cache files. Scripts can set `BENCH_FFTW_WISDOM` to the same values.
+- `--fftw-wisdom-dir DIR` or `BENCH_FFTW_WISDOM_DIR` overrides `<repo>/build_fft/fftw-wisdom`. This directory stays separate from per-job `--artifacts-dir` paths. Files are separated by platform, CPU model (or hostname), transform, precision, ISA and order. FFTW checks compatibility across rebuilds. Use a fresh cache directory to retune after a compiler or planner change.
+- On Apple silicon the build enables `mach_absolute_time`. On native Linux AArch64 it tests whether FFTW can read an advancing `CNTVCT_EL0` counter. If the fast timer is unavailable, the build uses [FFTW's slower timer](https://www.fftw.org/fftw3_doc/Cycle-Counters.html). Rebuild older Arm binaries before using `--skip-build`. They could silently estimate costs during `FFTW_MEASURE`.
+
+On PACE, run `fftw-measure` inside a compute allocation for each CPU model, or let `throughput` populate the cache automatically. Both commands read the CPU model within the process's Linux affinity mask and print the selected directory. Jobs on different nodes with the same CPU model can reuse compatible plans even when each job builds from scratch. For example, two AVX2 jobs on different CPU models use separate paths.
+
+```text
+build_fft/fftw-wisdom/Linux-x86_64-Intel_R_Xeon_R_6972P/rfft-float-avx2/25.wisdom
+build_fft/fftw-wisdom/Linux-x86_64-AMD_EPYC_9534_64-Core_Processor/rfft-float-avx2/25.wisdom
+```
 
 ### Comparing Git Revisions
 

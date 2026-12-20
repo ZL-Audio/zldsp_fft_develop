@@ -8,6 +8,42 @@
 namespace zlbenchmark {
     inline bool throughput_failed = false;
 
+#if defined(ENABLE_FFTW3) && !defined(ZLB_ALL_APIS)
+    // One process handles one order. Both directions must be reconstructible
+    // with the same layout, alignment and input preservation as the timed cases.
+    void prepare_fftw_wisdom(int order, const std::string& input, const std::string& output) {
+#ifdef USE_DOUBLE
+        constexpr auto load = fftw_import_wisdom_from_filename;
+        constexpr auto save = fftw_export_wisdom_to_filename;
+#else
+        constexpr auto load = fftwf_import_wisdom_from_filename;
+        constexpr auto save = fftwf_export_wisdom_to_filename;
+#endif
+#ifdef ZLB_REAL_FFT
+        using Cached = FFTW3RFFT<F, FFTW_MEASURE | FFTW_WISDOM_ONLY>;
+        using Measured = RFFTClass;
+#else
+        using Cached = FFTW3FFT<F, FFTW_MEASURE | FFTW_WISDOM_ONLY>;
+        using Measured = CFFTClass;
+#endif
+        if (!input.empty() && load(input.c_str())) {
+            try {
+                const Cached plans(order);
+                return;
+            }
+            catch (const std::runtime_error&) {
+                // Valid FFTW wisdom can still lack a direction or this size.
+            }
+        }
+        if (output.empty())
+            throw std::runtime_error("Missing or incompatible FFTW wisdom for order " +
+                                     std::to_string(order) + ": " + input);
+        const Measured plans(order);
+        if (!save(output.c_str()))
+            throw std::runtime_error("Failed to save FFTW wisdom: " + output);
+    }
+#endif
+
     // Throughput-only wrappers select the spectrum order and retain each
     // library's native scalar packing and scaling.
     template <bool Backward, bool Real, typename FFT = std::conditional_t<Real, RFFTClass, CFFTClass>>
@@ -176,12 +212,28 @@ int main(int argc, char** argv) {
         const int n0 = zlbenchmark::parse_integer(argv[1], 1, 30);
         const int n1 = zlbenchmark::parse_integer(argv[2], n0, 30);
         double min_time0 = 0.5, min_time1 = 5.0;
+#if defined(ENABLE_FFTW3) && !defined(ZLB_ALL_APIS)
+        std::string wisdom_input, wisdom_output;
+        bool plan_only = false;
+#endif
         // Remove our arguments before letting Google Benchmark parse its flags.
         int benchmark_argc = 1;
         for (int i = 3; i < argc; ++i) {
             const std::string argument(argv[i]);
             const auto equals = argument.find('=');
             const auto name = argument.substr(0, equals);
+#if defined(ENABLE_FFTW3) && !defined(ZLB_ALL_APIS)
+            if (argument == "--fftw-plan-only") {
+                plan_only = true;
+                continue;
+            }
+            if (name == "--fftw-wisdom-in" || name == "--fftw-wisdom-out") {
+                if (equals == std::string::npos || equals + 1 == argument.size())
+                    throw std::invalid_argument(name + " requires a filename");
+                (name == "--fftw-wisdom-in" ? wisdom_input : wisdom_output) = argument.substr(equals + 1);
+                continue;
+            }
+#endif
             if (name == "--min-time0" || name == "--min-time1") {
                 std::string value;
                 if (equals != std::string::npos) {
@@ -201,6 +253,15 @@ int main(int argc, char** argv) {
         benchmark::Initialize(&argc, argv);
         if (benchmark::ReportUnrecognizedArguments(argc, argv))
             return 1;
+#if defined(ENABLE_FFTW3) && !defined(ZLB_ALL_APIS)
+        if (plan_only || !wisdom_input.empty() || !wisdom_output.empty()) {
+            if (n0 != n1)
+                throw std::invalid_argument("FFTW wisdom requires a single order");
+            zlbenchmark::prepare_fftw_wisdom(n0, wisdom_input, wisdom_output);
+            if (plan_only)
+                return 0;
+        }
+#endif
         for (int order = n0; order <= n1; ++order) {
             const auto register_case = [&]<typename Case>() {
                 const std::string name = std::string(Case::direction) + "/" + Case::api;
