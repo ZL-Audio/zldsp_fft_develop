@@ -52,7 +52,8 @@ python3 benchmark/run.py throughput cfft 5 20 --all-libraries --double
 python3 benchmark/run.py throughput rfft 5 20 --apis
 ```
 
-- **Targets** (default: `zldsp`): `--libraries <lib ...>`, `--standard-libraries` (`zldsp`, `kfr`, `pffft`, plus installed `vdsp`, `ipp`, `armpl`, `armpl_estimate`), `--all-libraries` (adds `fftw3`, `fftw3_estimate`), or `--apis` (all `zldsp` layouts, `forward_sqr_mag`, and fused vs. separate `convolve`).
+- **Targets** default to `zldsp`. Use `--standard-libraries` for `zldsp`, `kfr`, `pffft` and available `ipp` and `armpl` backends. `--all-libraries` adds `fftw3`. Both presets include `vdsp` only on Apple silicon and omit estimate variants. On Intel Macs, select vDSP with `--libraries vdsp`. You can also request `fftw3_estimate` or `armpl_estimate` explicitly with `--libraries`.
+- **API benchmarks** use `--apis` for all `zldsp` layouts, `forward_sqr_mag` and fused vs. separate `convolve`.
 - **Measurement** reuses plans and buffers to time only transforms, runs all selected targets at each order before advancing, and frees buffers between orders.
 - **Spectrum formats** follow each benchmark wrapper. PFFFT RFFT times the ordered API in both directions for float and double, with DC and Nyquist packed in the first pair. PFFFT CFFT uses unordered spectra. vDSP uses split buffers.
 - **Timing & builds**: Per-repetition duration scales exponentially from `--min-time0` (`0.5`s at `n0`) to `--min-time1` (`5`s at `n1`), or fixed via `--min-time <s>`. Use `--build-only` or `--skip-build` to decouple building from timing.

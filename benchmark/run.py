@@ -612,11 +612,13 @@ def parse_args(argv=None):
                                  help="Reuse and save FFTW_MEASURE plans (auto), require cached plans (only), "
                                       "or plan from scratch without caching (off). Default: BENCH_FFTW_WISDOM or auto")
             scope.add_argument("--libraries", nargs="+", choices=ALGOS,
-                               help="Libraries to measure (default: zldsp)")
+                               help="Libraries to measure (default: zldsp). Select fftw3_estimate or "
+                                    "armpl_estimate explicitly here")
             scope.add_argument("--standard-libraries", action="store_true",
-                               help="Measure available libraries except FFTW measure and estimate")
+                               help="Measure standard libraries excluding FFTW and estimate variants. "
+                                    "Include vDSP only on Apple silicon")
             scope.add_argument("--all-libraries", action="store_true",
-                               help="Measure available libraries, including FFTW measure and estimate")
+                               help="Measure the standard libraries plus FFTW measure")
             build_mode = command.add_mutually_exclusive_group()
             build_mode.add_argument("--build-only", action="store_true",
                                     help="Build all selected libraries without measuring")

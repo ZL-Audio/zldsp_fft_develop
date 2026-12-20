@@ -15,18 +15,20 @@ BENCHMARKS = tuple(f"{mode}_{kind}" for mode in
 
 
 def get_algo_list(full=True):
-    """List available backends; the standard set excludes both FFTW plans."""
+    """List throughput backends. Estimate variants require explicit selection."""
+    system = platform.system()
+    x86_64 = platform.machine().lower() in ("x86_64", "amd64")
     result = ["kfr", "pffft", "zldsp"]
     if full:
-        result[0:0] = ["fftw3", "fftw3_estimate"]
-    if platform.system() == "Darwin":
+        result.insert(0, "fftw3")
+    if system == "Darwin" and not x86_64:
         result.insert(0, "vdsp")
     if os.environ.get("ARMPL_DIR"):
-        result[0:0] = ["armpl", "armpl_estimate"]
-    if platform.machine().lower() in ("x86_64", "amd64"):
+        result.insert(0, "armpl")
+    if x86_64:
         packages = Path.home() / ".nuget" / "packages"
         package = {"Darwin": "intelipp.mac", "Linux": "intelipp.static.linux-x64",
-                   "Windows": "intelipp.static.win-x64"}.get(platform.system())
+                   "Windows": "intelipp.static.win-x64"}.get(system)
         if os.environ.get("IPP_ROOT") or os.environ.get("IPPROOT") or (package and (packages / package).is_dir()):
             result.insert(0, "ipp")
     return result
