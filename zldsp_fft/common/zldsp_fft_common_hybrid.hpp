@@ -115,7 +115,9 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             if constexpr (is_forward) {
                 if (rfft_w != nullptr) {
                     HWY_DASSERT(num_tile_rows == state.num_micro_ffts);
-                    transpose_rfft_single_tile<micro_order>(tile.real, tile.imag, out, micro_fft_size,
+                    const size_t transpose_columns = (HWY_TARGET & HWY_ALL_NEON) != 0
+                        ? state.cfft_size / num_tile_rows : micro_fft_size;
+                    transpose_rfft_single_tile<micro_order>(tile.real, tile.imag, out, transpose_columns,
                                                             num_tile_rows, rfft_w);
                     return;
                 }
@@ -150,6 +152,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         static_assert(rows % (2 * height) == 0);
         const size_t columns = size_t{1} << (micro_order == 0 ? state.micro_order : micro_order);
         const size_t stride = columns + padding;
+        const size_t transpose_columns = (HWY_TARGET & HWY_ALL_NEON) != 0 ? state.cfft_size / rows : columns;
         HWY_DASSERT(state.num_micro_ffts == rows && 2 * (height + 1) * stride <= state.cfft_size);
         const auto a = workspace.shift(padding);
         const auto b = a.shift((height + 1) * stride);
@@ -191,8 +194,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 leaf(u + j, b.shift(j * stride));
             }
             // each band supplies the low columns once and the mirrored high columns once
-            transpose_rfft_band<micro_order>(a, b, t, out, columns, rows, w);
-            transpose_rfft_band<micro_order>(b, a, u, out, columns, rows, w);
+            transpose_rfft_band<micro_order>(a, b, t, out, transpose_columns, rows, w);
+            transpose_rfft_band<micro_order>(b, a, u, out, transpose_columns, rows, w);
         }
     }
 
