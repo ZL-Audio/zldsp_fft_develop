@@ -45,9 +45,9 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      */
     template <size_t micro_order, typename F>
     HWY_INLINE void execute_hybrid_leaf(const CFFTState<F>& state, F* HWY_RESTRICT scratch,
-                                       F* HWY_RESTRICT micro_workspace, const size_t columns,
-                                       const size_t output_row, const size_t first_shifted_row,
-                                       SoAPtr<F> dest) noexcept {
+                                        F* HWY_RESTRICT micro_workspace, const size_t columns,
+                                        const size_t output_row, const size_t first_shifted_row,
+                                        SoAPtr<F> dest) noexcept {
         const size_t macro_leaf_index = state.radix4_digit_reversal[output_row];
         F* HWY_RESTRICT macro_leaf = scratch + 2 * macro_leaf_index * columns;
 
@@ -80,7 +80,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      */
     template <size_t micro_order, bool is_forward, typename F, typename OutPtr>
     HWY_NOINLINE void execute_hybrid_tail(const CFFTState<F>& state, OutPtr out, F* HWY_RESTRICT scratch,
-                                         const F* rfft_w) noexcept {
+                                          const F* rfft_w) noexcept {
         static_assert(micro_order == 0 || (micro_order >= 8 && micro_order <= 11));
         const size_t micro_fft_size = [&]() {
             if constexpr (micro_order == 0) {
@@ -116,7 +116,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 if (rfft_w != nullptr) {
                     HWY_DASSERT(num_tile_rows == state.num_micro_ffts);
                     const size_t transpose_columns = (HWY_TARGET & HWY_ALL_NEON) != 0
-                        ? state.cfft_size / num_tile_rows : micro_fft_size;
+                        ? state.cfft_size / num_tile_rows
+                        : micro_fft_size;
                     transpose_rfft_single_tile<micro_order>(tile.real, tile.imag, out, transpose_columns,
                                                             num_tile_rows, rfft_w);
                     return;
@@ -144,7 +145,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      */
     template <size_t micro_order, typename F, typename OutPtr>
     HWY_NOINLINE void execute_rfft_paired_tail(const CFFTState<F>& state, OutPtr out, F* HWY_RESTRICT scratch,
-                                              SoAPtr<F> workspace, const F* HWY_RESTRICT w) noexcept {
+                                               SoAPtr<F> workspace, const F* HWY_RESTRICT w) noexcept {
         constexpr size_t rows = kRFFTPairedRows;
         constexpr size_t height = kRFFTBandRows;
         constexpr size_t first_shifted_row = first_shifted_hybrid_row(rows);
@@ -210,30 +211,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      */
     template <bool is_forward, typename F, typename InPtr>
     HWY_INLINE void execute_hybrid_macro(const CFFTState<F>& state, InPtr in, F* HWY_RESTRICT scratch) noexcept {
-        static constexpr size_t vector_bytes = hn::ScalableTag<F>{}.MaxBytes();
-        F* HWY_RESTRICT macro_workspace = scratch;
-        const F* HWY_RESTRICT w = state.macro_w.get();
-        if constexpr (vector_bytes == 32) {
-            common::radix4_first_pass_dif_compact_aosoa<is_forward>(
-                in, macro_workspace, state.cfft_size, w, state.macro_stages[0].tile_width);
-        } else {
-            common::radix4_first_pass_dif_fused_aosoa<is_forward>(in, macro_workspace, state.cfft_size, w);
-        }
-        w += state.macro_stages[0].w_stride;
-
-        const size_t remaining_stages = state.num_macro_stages - 1;
-        if (remaining_stages != 0) {
-            const size_t width = state.cfft_size >> 4;
-            if constexpr (vector_bytes == 32) {
-                common::radix4_dif_compact_aosoa_depth_first(macro_workspace,
-                                                             state.cfft_size, width, remaining_stages,
-                                                             w, state.macro_stages.data() + 1);
-            } else {
-                common::radix4_dif_aosoa_depth_first(macro_workspace,
-                                                     state.cfft_size, width, remaining_stages,
-                                                     w, state.macro_stages.data() + 1);
-            }
-        }
+        radix4_segmented_dif<is_forward>(in, scratch, state.num_micro_ffts, size_t{1} << state.micro_order,
+                                         state.macro_w.get(), state.macro_stages.data());
     }
 
     /**
@@ -270,7 +249,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      */
     template <bool is_forward, typename F, typename OutPtr>
     HWY_INLINE void dispatch_hybrid_tail(const CFFTState<F>& state, OutPtr out, F* HWY_RESTRICT scratch,
-                                        const F* rfft_w = nullptr) noexcept {
+                                         const F* rfft_w = nullptr) noexcept {
         dispatch_hybrid_order(state.micro_order, [&]<size_t micro_order>() HWY_ATTR {
             execute_hybrid_tail<micro_order, is_forward>(state, out, scratch, rfft_w);
         });
@@ -288,7 +267,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      */
     template <typename F, typename OutPtr>
     HWY_INLINE void dispatch_hybrid_rfft_forward_tail(const CFFTState<F>& state, OutPtr out, F* scratch,
-                                                     SoAPtr<F> workspace, const F* rfft_w) noexcept {
+                                                      SoAPtr<F> workspace, const F* rfft_w) noexcept {
         if (state.num_micro_ffts <= kHybridTransposeTileRows) {
             dispatch_hybrid_tail<true>(state, out, scratch, rfft_w);
             return;

@@ -6,6 +6,7 @@
 #endif
 
 #include <cstddef>
+#include <type_traits>
 
 #include <hwy/highway.h>
 
@@ -239,134 +240,52 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * perform a Cooley-Tukey DIF radix-4 first pass and convert data from AoS/SoA to AoSoA
-     * @tparam is_forward
-     * @tparam F
-     * @tparam Ptr
-     * @param in
-     * @param out_aosoa
-     * @param n
-     * @param w
+     * process a radix-4 DIF node in leaf-sized segments, then visit its four children depth-first
+     * @param in AoS/SoA input at the root, nullptr for in-place AoSoA descendants
+     * @param leaves number of micro FFTs in this node
+     * @param leaf_size number of complex samples per micro FFT
      */
-    template <bool is_forward, typename F, typename Ptr>
-    inline void radix4_first_pass_dif_fused_aosoa(Ptr in, F* HWY_RESTRICT out_aosoa,
-                                                  const size_t n, const F* HWY_RESTRICT w) noexcept {
-        out_aosoa = static_cast<F*>(HWY_ASSUME_ALIGNED(out_aosoa, HWY_ALIGNMENT));
-        radix4_first_pass_dif_fused_aosoa_range<is_forward>(in, out_aosoa, n, n >> 2, w);
-    }
-
-    /**
-     * perform a Cooley-Tukey DIF radix-4 first pass with compact twiddles
-     * @tparam is_forward
-     * @tparam F
-     * @tparam Ptr
-     * @param in
-     * @param out_aosoa
-     * @param n
-     * @param w
-     * @param tile_width
-     */
-    template <bool is_forward, typename F, typename Ptr>
-    inline void radix4_first_pass_dif_compact_aosoa(Ptr in, F* HWY_RESTRICT out_aosoa,
-                                                    const size_t n, const F* HWY_RESTRICT w,
-                                                    const size_t tile_width) noexcept {
-        out_aosoa = static_cast<F*>(HWY_ASSUME_ALIGNED(out_aosoa, HWY_ALIGNMENT));
-        const size_t width = n >> 2;
-        // the first tile's coarse factors are unity
-        radix4_first_pass_dif_fused_aosoa_range<is_forward>(in, out_aosoa, n, tile_width, w);
-        const F* HWY_RESTRICT coarse = w + kMacroTwiddleScalars * (tile_width + 1);
-        for (size_t begin = tile_width; begin < width; begin += tile_width, coarse += kMacroTwiddleScalars) {
-            radix4_first_pass_dif_fused_aosoa_range<is_forward, true>(
-                in.advance_complex(begin), out_aosoa + 2 * begin, n, tile_width, w, coarse);
-        }
-    }
-
-    /**
-     * perform a complete Cooley-Tukey DIF radix-4 stage
-     * @tparam F
-     * @param workspace
-     * @param n
-     * @param width
-     * @param w
-     */
-    template <typename F>
-    inline void radix4_dif_aosoa_inplace(F* HWY_RESTRICT workspace, const size_t n, const size_t width,
-                                         const F* HWY_RESTRICT w) noexcept {
-        const size_t sub_n = width << 2;
-        for (size_t block = 0; block < n; block += sub_n) {
-            radix4_dif_aosoa_block_range(workspace + (block << 1), width, width, w);
-        }
-    }
-
-    /**
-     * execute macro DIF blocks depth-first to keep descendants cache-resident
-     * @tparam F
-     * @param workspace
-     * @param n
-     * @param width
-     * @param num_stages
-     * @param w
-     * @param stages
-     */
-    template <typename F>
-    inline void radix4_dif_aosoa_depth_first(F* HWY_RESTRICT workspace, const size_t n, const size_t width,
-                                             const size_t num_stages, const F* HWY_RESTRICT w,
-                                             const MacroTwiddleStage* HWY_RESTRICT stages) noexcept {
+    template <bool is_forward, typename Ptr, typename F>
+    inline void radix4_segmented_dif(Ptr in, F* HWY_RESTRICT workspace, const size_t leaves, const size_t leaf_size,
+                                     const F* HWY_RESTRICT w, const MacroTwiddleStage* HWY_RESTRICT stages) noexcept {
         workspace = static_cast<F*>(HWY_ASSUME_ALIGNED(workspace, HWY_ALIGNMENT));
-        if (num_stages == 1) {
-            radix4_dif_aosoa_inplace(workspace, n, width, w);
-            return;
-        }
-
-        const size_t sub_n = width << 2;
-        const size_t next_width = width >> 2;
-        const F* HWY_RESTRICT next_w = w + stages[0].w_stride;
-        for (size_t block = 0; block < n; block += sub_n) {
-            F* HWY_RESTRICT block_workspace = workspace + (block << 1);
-            radix4_dif_aosoa_block_range(block_workspace, width, width, w);
-
-            if (num_stages == 2) {
-                radix4_dif_aosoa_inplace(block_workspace, sub_n, next_width, next_w);
+        const size_t arm_leaves = leaves / 4;
+        const size_t width = arm_leaves * leaf_size;
+        const auto range = [&]<bool reconstruct>(const size_t begin, const size_t count,
+                                                 const F* fine, const F* coarse) HWY_ATTR {
+            F* const dest = workspace + 2 * begin;
+            if constexpr (std::is_same_v<Ptr, std::nullptr_t>) {
+                radix4_dif_aosoa_block_range<reconstruct>(dest, width, count, fine, coarse);
             } else {
-                radix4_dif_aosoa_depth_first(block_workspace,
-                                             sub_n, next_width, num_stages - 1,
-                                             next_w, stages + 1);
+                radix4_first_pass_dif_fused_aosoa_range<is_forward, reconstruct>(
+                    in.advance_complex(begin), dest, leaves * leaf_size, count, fine, coarse);
             }
-        }
-    }
+        };
 
-    /**
-     * perform macro Cooley-Tukey DIF stages depth-first with compact twiddles
-     * @tparam F
-     * @param workspace
-     * @param n
-     * @param width
-     * @param num_stages
-     * @param w
-     * @param stages
-     */
-    template <typename F>
-    inline void radix4_dif_compact_aosoa_depth_first(F* HWY_RESTRICT workspace, const size_t n, const size_t width,
-                                                     const size_t num_stages, const F* HWY_RESTRICT w,
-                                                     const MacroTwiddleStage* HWY_RESTRICT stages) noexcept {
-        workspace = static_cast<F*>(HWY_ASSUME_ALIGNED(workspace, HWY_ALIGNMENT));
-        const size_t tile_width = stages[0].tile_width;
-        if (tile_width == 0) {
-            // use dense traversal for this stage and all smaller descendants
-            radix4_dif_aosoa_depth_first(workspace, n, width, num_stages, w, stages);
-            return;
-        }
-        const size_t sub_n = width << 2;
-        for (size_t block = 0; block < n; block += sub_n) {
-            F* HWY_RESTRICT block_workspace = workspace + (block << 1);
-            radix4_dif_aosoa_block_range(block_workspace, width, tile_width, w);
-            const F* HWY_RESTRICT coarse = w + kMacroTwiddleScalars * (tile_width + 1);
-            for (size_t begin = tile_width; begin < width; begin += tile_width, coarse += kMacroTwiddleScalars) {
-                radix4_dif_aosoa_block_range<true>(block_workspace + 2 * begin, width, tile_width, w, coarse);
+        const size_t tile = hn::ScalableTag<F>{}.MaxBytes() == 32 ? stages->tile_width : 0;
+        if (tile == 0) {
+            for (size_t begin = 0; begin < width; begin += leaf_size) {
+                range.template operator()<false>(begin, leaf_size, w + kMacroTwiddleScalars * begin, nullptr);
             }
-            if (num_stages > 1) {
-                radix4_dif_compact_aosoa_depth_first(block_workspace, sub_n, width >> 2, num_stages - 1,
-                                                     w + stages[0].w_stride, stages + 1);
+        } else {
+            // only the first tile of the node has unit coarse factors, even across leaf boundaries
+            HWY_DASSERT(leaf_size % tile == 0);
+            range.template operator()<false>(0, tile, w, nullptr);
+            const F* coarse = w + kMacroTwiddleScalars * tile;
+            for (size_t begin = 0; begin < width; begin += leaf_size) {
+                for (size_t col = begin == 0 ? tile : 0; col < leaf_size; col += tile) {
+                    coarse += kMacroTwiddleScalars;
+                    // load both complex factors once per tile so AVX2 can hoist the broadcasts
+                    const F factors[] = {coarse[0], coarse[1], coarse[2], coarse[3]};
+                    range.template operator()<true>(begin + col, tile, w, factors);
+                }
+            }
+        }
+
+        if (arm_leaves > 1) {
+            for (size_t arm = 0; arm < 4; ++arm) {
+                radix4_segmented_dif<true>(nullptr, workspace + 2 * arm * width, arm_leaves, leaf_size,
+                                           w + stages->w_stride, stages + 1);
             }
         }
     }
