@@ -274,9 +274,9 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         size_t min_compact_order = 0;
         if constexpr (TargetKernels::kCompactMacroTwiddles) {
             tile_width = get_macro_twiddle_tile_width<F>();
-            min_compact_order = get_hybrid_order_thresholds<F>().second;
+            // keep the smallest hybrid order dense, including inside larger transforms
+            min_compact_order = get_hybrid_order_thresholds<F>().first + 4;
         }
-        // use compact 256-bit tables for nodes at or above the hybrid switching order
         {
             for (size_t i = 0; i < num_stages; ++i) {
                 const size_t sub_n = n >> (2 * i);

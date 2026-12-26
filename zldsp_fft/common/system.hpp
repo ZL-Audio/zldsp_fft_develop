@@ -141,7 +141,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         const size_t max_l1_order =
             (max_l1_elements == 0) ? static_cast<size_t>(0) : static_cast<size_t>(std::bit_width(max_l1_elements) - 1);
 
-        const size_t hybrid_switch_order = max_l1_order + 4;
+        // the first two hybrid orders both use two radix-4 macro stages (16 leaves)
+        const size_t hybrid_switch_order = max_l1_order + 3;
 
         return {max_l1_order, hybrid_switch_order};
     }
