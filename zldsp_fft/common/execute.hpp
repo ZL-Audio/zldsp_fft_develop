@@ -7,8 +7,8 @@
 
 #include <hwy/highway.h>
 
-#include "zldsp_fft_common_hybrid.hpp"
-#include "zldsp_fft_common_stockham.hpp"
+#include "hybrid.hpp"
+#include "stockham.hpp"
 
 HWY_BEFORE_NAMESPACE();
 

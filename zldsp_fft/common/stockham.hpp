@@ -10,10 +10,10 @@
 
 #include <hwy/highway.h>
 
-#include "zldsp_fft_common_init.hpp"
-#include "zldsp_fft_common_kernel.hpp"
-#include "zldsp_fft_common_stockham_radix4.hpp"
-#include "zldsp_fft_common_stockham_radix8.hpp"
+#include "init.hpp"
+#include "kernel.hpp"
+#include "stockham_radix4.hpp"
+#include "stockham_radix8.hpp"
 
 HWY_BEFORE_NAMESPACE();
 

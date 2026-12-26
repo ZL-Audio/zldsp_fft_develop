@@ -423,7 +423,7 @@ if(BENCHMARK_SELF_TESTS)
     if(TARGET zldsp_fft_twiddle_accuracy)
         add_test(NAME twiddle_coefficients COMMAND zldsp_fft_twiddle_accuracy --quick)
         add_test(NAME twiddle_constants_regenerate COMMAND generate_twiddle_constants
-            --check ${CMAKE_CURRENT_SOURCE_DIR}/zldsp_fft/common/zldsp_fft_common_twiddle_constants.hpp)
+            --check ${CMAKE_CURRENT_SOURCE_DIR}/zldsp_fft/common/twiddle_constants.hpp)
     endif()
     # The default accuracy tests above already cover order 5.
     if(TARGET zldsp_fft_accuracy_cfft)

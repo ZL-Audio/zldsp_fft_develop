@@ -16,7 +16,7 @@
 
 #include <hwy/highway.h>
 
-#include "zldsp_fft_common_twiddle_constants.hpp"
+#include "twiddle_constants.hpp"
 
 // preserve intermediate rounding; explicit FMAs remain enabled
 // Clang: use fast-honor-pragmas for fast contraction; see tools/twiddle/README.md

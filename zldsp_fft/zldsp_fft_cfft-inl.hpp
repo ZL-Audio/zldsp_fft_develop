@@ -14,8 +14,8 @@
 
 #include <hwy/highway.h>
 
-#include "common/zldsp_fft_common_execute.hpp"
-#include "common/zldsp_fft_common_init.hpp"
+#include "common/execute.hpp"
+#include "common/init.hpp"
 
 HWY_BEFORE_NAMESPACE();
 

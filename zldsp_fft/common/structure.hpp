@@ -63,11 +63,28 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         }
     };
 
-    // AoSoA scratch alternates vectors [r0 ... rL-1] [i0 ... iL-1]
-    // backward transforms exchange real and imaginary components on entry and exit
+    // AoSoA scratch alternates vectors [r0 ... rL-1] [i0 ... iL-1].
+    // The radix-8 input advances by whole vectors of complex samples.
+    template <typename F>
+    struct AoSoAPtr {
+        F* HWY_RESTRICT data;
+
+        [[nodiscard]] HWY_INLINE constexpr AoSoAPtr shift(const size_t offset) const noexcept {
+            return AoSoAPtr{data + offset};
+        }
+
+        [[nodiscard]] HWY_INLINE constexpr AoSoAPtr advance_complex(const size_t count) const noexcept {
+            return shift(get_complex_offset(count));
+        }
+
+        [[nodiscard]] static constexpr size_t get_complex_offset(const size_t offset) noexcept {
+            return offset << 1;
+        }
+    };
 
     /**
      * load complex numbers from a pointer wrapper into SIMD registers
+     * backward transforms exchange real and imaginary components on entry and exit
      * @tparam is_forward
      * @tparam D
      * @tparam Ptr
@@ -80,7 +97,11 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     template <bool is_forward, typename D, typename Ptr, typename V>
     HWY_INLINE void load_complex(D d, Ptr ptr, V& r, V& i) noexcept {
         using F = hn::TFromD<D>;
-        if constexpr (std::is_same_v<Ptr, SoAPtr<F>> || std::is_same_v<Ptr, SoAPtr<const F>>) {
+        if constexpr (std::is_same_v<Ptr, AoSoAPtr<const F>>) {
+            static_assert(is_forward);
+            r = hn::Load(d, ptr.data);
+            i = hn::Load(d, ptr.data + hn::MaxLanes(d));
+        } else if constexpr (std::is_same_v<Ptr, SoAPtr<F>> || std::is_same_v<Ptr, SoAPtr<const F>>) {
             if constexpr (is_forward) {
                 r = hn::LoadU(d, ptr.real);
                 i = hn::LoadU(d, ptr.imag);
@@ -199,47 +220,6 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     template <typename F>
     [[nodiscard]] HWY_INLINE SoAPtr<F> make_soa(std::array<F*, 2> ptr) noexcept {
         return SoAPtr<F>{ptr[0], ptr[1]};
-    }
-
-    /**
-     * whether the first pass can use a lane-local AoS unpack and compensate in its stores or the width-4 pass
-     * @tparam F
-     * @tparam Ptr
-     */
-    template <typename F, typename Ptr>
-    inline constexpr bool kUseLaneLocalAoS = HWY_TARGET == HWY_AVX2 && std::is_same_v<Ptr, AoSPtr<const F>>;
-
-    /**
-     * load complex numbers for the first pass, optionally using a lane-local AoS unpack
-     * @tparam is_forward
-     * @tparam local_aos
-     * @tparam D
-     * @tparam Ptr
-     * @tparam V
-     * @param d
-     * @param in
-     * @param real
-     * @param imag
-     */
-    template <bool is_forward, bool local_aos, typename D, typename Ptr, typename V>
-    HWY_INLINE void load_first_pass_complex(D d, Ptr in, V& real, V& imag) noexcept {
-        if constexpr (!local_aos) {
-            load_complex<is_forward>(d, in, real, imag);
-        } else {
-            auto& r = is_forward ? real : imag;
-            auto& i = is_forward ? imag : real;
-            const auto a = hn::LoadU(d, in.interleaved);
-            const auto b = hn::LoadU(d, in.interleaved + hn::MaxLanes(d));
-            const auto lo = hn::InterleaveLower(d, a, b);
-            const auto hi = hn::InterleaveUpper(d, a, b);
-            if constexpr (hn::MaxLanes(d) == 8) {
-                r = hn::InterleaveLower(d, lo, hi);
-                i = hn::InterleaveUpper(d, lo, hi);
-            } else {
-                r = lo;
-                i = hi;
-            }
-        }
     }
 
     /**

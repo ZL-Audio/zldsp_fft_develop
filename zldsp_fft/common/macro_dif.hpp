@@ -10,8 +10,9 @@
 
 #include <hwy/highway.h>
 
-#include "zldsp_fft_common_init.hpp"
-#include "zldsp_fft_common_structure.hpp"
+#include "init.hpp"
+#include "structure.hpp"
+#include "target.hpp"
 
 HWY_BEFORE_NAMESPACE();
 
@@ -262,13 +263,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             }
         };
 
-        const size_t tile = hn::ScalableTag<F>{}.MaxBytes() == 32 ? stages->tile_width : 0;
-        if (tile == 0) {
+        if (!TargetKernels::kCompactMacroTwiddles || stages->tile_width == 0) {
             for (size_t begin = 0; begin < width; begin += leaf_size) {
                 range.template operator()<false>(begin, leaf_size, w + kMacroTwiddleScalars * begin, nullptr);
             }
         } else {
             // only the first tile of the node has unit coarse factors, even across leaf boundaries
+            const size_t tile = stages->tile_width;
             HWY_DASSERT(leaf_size % tile == 0);
             range.template operator()<false>(0, tile, w, nullptr);
             const F* coarse = w + kMacroTwiddleScalars * tile;

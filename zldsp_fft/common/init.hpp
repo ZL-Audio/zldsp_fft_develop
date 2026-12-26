@@ -17,8 +17,9 @@
 #include <hwy/aligned_allocator.h>
 #include <hwy/highway.h>
 
-#include "zldsp_fft_common_system.hpp"
-#include "zldsp_fft_common_twiddle.hpp"
+#include "system.hpp"
+#include "target.hpp"
+#include "twiddle.hpp"
 
 HWY_BEFORE_NAMESPACE();
 
@@ -267,12 +268,11 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                                                std::vector<MacroTwiddleStage>& stages) {
         static constexpr hn::ScalableTag<F> d;
         static constexpr size_t lanes = hn::MaxLanes(d);
-        static constexpr size_t vector_bytes = d.MaxBytes();
         const size_t n = static_cast<size_t>(1) << order;
         stages.resize(num_stages);
         size_t tile_width = 0;
         size_t min_compact_order = 0;
-        if constexpr (vector_bytes == 32) {
+        if constexpr (TargetKernels::kCompactMacroTwiddles) {
             tile_width = get_macro_twiddle_tile_width<F>();
             min_compact_order = get_hybrid_order_thresholds<F>().second;
         }
@@ -284,7 +284,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 const size_t num_blocks = std::max<size_t>(1, width / lanes);
                 auto& stage = stages[i];
                 stage = {num_blocks * kMacroTwiddleScalars * lanes, 0};
-                if constexpr (vector_bytes == 32) {
+                if constexpr (TargetKernels::kCompactMacroTwiddles) {
                     if (order - 2 * i >= min_compact_order) {
                         const size_t stage_tile_width = std::min(tile_width, width);
                         const size_t coarse_scalars = kMacroTwiddleScalars * (width / stage_tile_width);

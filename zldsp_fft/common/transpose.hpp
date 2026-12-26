@@ -11,8 +11,9 @@
 
 #include <hwy/highway.h>
 
-#include "zldsp_fft_common_init.hpp"
-#include "zldsp_fft_common_structure.hpp"
+#include "init.hpp"
+#include "structure.hpp"
+#include "target.hpp"
 
 HWY_BEFORE_NAMESPACE();
 
@@ -117,70 +118,6 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * transpose a 4x4 real/imaginary tile and immediately write AoS columns
-     * @tparam is_forward
-     * @tparam D
-     * @tparam F
-     * @tparam OutPtr
-     * @param d
-     * @param in_r
-     * @param in_i
-     * @param out
-     * @param in_stride
-     * @param out_stride
-     */
-    template <bool is_forward, typename D, typename F, typename OutPtr>
-    HWY_INLINE void transpose_store_4x4_aos(D d, const F* HWY_RESTRICT in_r, const F* HWY_RESTRICT in_i, OutPtr out,
-                                            const size_t in_stride, const size_t out_stride) noexcept {
-        if constexpr (HWY_TARGET == HWY_AVX2 && std::is_same_v<F, double>) {
-            static_assert(hn::MaxLanes(d) == 4);
-            const F* const real = is_forward ? in_r : in_i;
-            const F* const imag = is_forward ? in_i : in_r;
-            const size_t column_stride = OutPtr::get_complex_offset(out_stride);
-
-            const auto store_row_pair = [&](const size_t row) HWY_ATTR {
-                const auto r0 = hn::Load(d, real + row * in_stride);
-                const auto i0 = hn::Load(d, imag + row * in_stride);
-                const auto r1 = hn::Load(d, real + (row + 1) * in_stride);
-                const auto i1 = hn::Load(d, imag + (row + 1) * in_stride);
-
-                const auto even0 = hn::InterleaveLower(d, r0, i0);
-                const auto odd0 = hn::InterleaveUpper(d, r0, i0);
-                const auto even1 = hn::InterleaveLower(d, r1, i1);
-                const auto odd1 = hn::InterleaveUpper(d, r1, i1);
-
-                F* const dest = out.interleaved + OutPtr::get_complex_offset(row);
-                hn::StoreU(hn::ConcatLowerLower(d, even1, even0), d, dest);
-                hn::StoreU(hn::ConcatLowerLower(d, odd1, odd0), d, dest + column_stride);
-                hn::StoreU(hn::ConcatUpperUpper(d, even1, even0), d, dest + 2 * column_stride);
-                hn::StoreU(hn::ConcatUpperUpper(d, odd1, odd0), d, dest + 3 * column_stride);
-            };
-            store_row_pair(0);
-            store_row_pair(2);
-            return;
-        }
-
-        const auto rr0 = hn::Load(d, in_r);
-        const auto rr1 = hn::Load(d, in_r + in_stride);
-        const auto rr2 = hn::Load(d, in_r + 2 * in_stride);
-        const auto rr3 = hn::Load(d, in_r + 3 * in_stride);
-        hn::Vec<D> r0, r1, r2, r3;
-        transpose_4x4(d, rr0, rr1, rr2, rr3, r0, r1, r2, r3);
-
-        const auto ii0 = hn::Load(d, in_i);
-        const auto ii1 = hn::Load(d, in_i + in_stride);
-        const auto ii2 = hn::Load(d, in_i + 2 * in_stride);
-        const auto ii3 = hn::Load(d, in_i + 3 * in_stride);
-        hn::Vec<D> i0, i1, i2, i3;
-        transpose_4x4(d, ii0, ii1, ii2, ii3, i0, i1, i2, i3);
-
-        common::store_complex<is_forward>(d, out, r0, i0);
-        common::store_complex<is_forward>(d, out.advance_complex(out_stride), r1, i1);
-        common::store_complex<is_forward>(d, out.advance_complex(2 * out_stride), r2, i2);
-        common::store_complex<is_forward>(d, out.advance_complex(3 * out_stride), r3, i3);
-    }
-
-    /**
      * transpose a 2x2 real/imaginary tile and immediately write AoS columns
      * @tparam is_forward
      * @tparam D
@@ -263,9 +200,9 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                         common::transpose_square_component_to_soa(d, transpose_tile_i + offset, output_i,
                                                                   micro_fft_size_padded, out_stride);
                     } else if constexpr (lanes == 4) {
-                        common::transpose_store_4x4_aos<is_forward>(d, transpose_tile_r + offset,
-                                                                    transpose_tile_i + offset, dest,
-                                                                    micro_fft_size_padded, out_stride);
+                        TargetKernels::transpose_store_4x4_aos<is_forward>(d, transpose_tile_r + offset,
+                                                                           transpose_tile_i + offset, dest,
+                                                                           micro_fft_size_padded, out_stride);
                     } else {
                         common::transpose_store_2x2_aos<is_forward>(d, transpose_tile_r + offset,
                                                                     transpose_tile_i + offset, dest,

@@ -11,11 +11,12 @@
 
 #include <hwy/highway.h>
 
-#include "zldsp_fft_common_init.hpp"
-#include "zldsp_fft_common_macro_dif.hpp"
-#include "zldsp_fft_common_rfft.hpp"
-#include "zldsp_fft_common_stockham.hpp"
-#include "zldsp_fft_common_transpose.hpp"
+#include "init.hpp"
+#include "macro_dif.hpp"
+#include "rfft.hpp"
+#include "stockham.hpp"
+#include "target.hpp"
+#include "transpose.hpp"
 
 HWY_BEFORE_NAMESPACE();
 
@@ -122,7 +123,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             }
             if constexpr (is_forward) {
                 HWY_DASSERT(rfft_w != nullptr && num_tile_rows == state.num_micro_ffts);
-                const size_t transpose_columns = (HWY_TARGET & HWY_ALL_NEON) != 0
+                const size_t transpose_columns = TargetKernels::kRuntimeTransposeStride
                     ? state.cfft_size / num_tile_rows
                     : micro_fft_size;
                 transpose_rfft_single_tile<micro_order>(tile.real, tile.imag, out, transpose_columns,
@@ -157,7 +158,9 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         static_assert(rows % (2 * height) == 0);
         const size_t columns = size_t{1} << (micro_order == 0 ? state.micro_order : micro_order);
         const size_t stride = columns + padding;
-        const size_t transpose_columns = (HWY_TARGET & HWY_ALL_NEON) != 0 ? state.cfft_size / rows : columns;
+        const size_t transpose_columns = TargetKernels::kRuntimeTransposeStride
+            ? state.cfft_size / rows
+            : columns;
         HWY_DASSERT(state.num_micro_ffts == rows && 2 * (height + 1) * stride <= state.cfft_size);
         const auto a = workspace.shift(padding);
         const auto b = a.shift((height + 1) * stride);

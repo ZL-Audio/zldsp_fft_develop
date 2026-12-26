@@ -10,8 +10,9 @@
 
 #include <hwy/highway.h>
 
-#include "zldsp_fft_common_init.hpp"
-#include "zldsp_fft_common_structure.hpp"
+#include "init.hpp"
+#include "structure.hpp"
+#include "target.hpp"
 
 HWY_BEFORE_NAMESPACE();
 
@@ -363,7 +364,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         static constexpr hn::ScalableTag<F> d;
         static constexpr size_t lanes = hn::MaxLanes(d);
         static constexpr bool local_aos = lanes == 4 && kUseLaneLocalAoS<F, InPtr>;
-        static constexpr bool split_bins = lanes == 2 && (HWY_TARGET & HWY_ALL_NEON) != 0;
+        static constexpr bool split_bins = lanes == 2 && TargetKernels::kSplitOrder5Bins;
         static constexpr F kInvSqrt2 = static_cast<F>(detail::twiddle::kInvSqrt2);
 
         HWY_ALIGN F tmp_r[32];
@@ -482,35 +483,11 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                     store_transposed_rows<8>(d, tmp_r + 4, z10_r, z11_r, z12_r, z13_r);
                     store_transposed_rows<8>(d, tmp_i, z00_i, z01_i, z02_i, z03_i);
                     store_transposed_rows<8>(d, tmp_i + 4, z10_i, z11_i, z12_i, z13_i);
-                } else if constexpr (split_bins) {
-                    // use NEON ST4 to store bins 0..3 and 4..7 in separate 4x4 blocks
-                    hn::StoreInterleaved4(z00_r, z01_r, z02_r, z03_r, d, tmp_r + index * 4);
-                    hn::StoreInterleaved4(z10_r, z11_r, z12_r, z13_r, d, tmp_r + index * 4 + 16);
-                    hn::StoreInterleaved4(z00_i, z01_i, z02_i, z03_i, d, tmp_i + index * 4);
-                    hn::StoreInterleaved4(z10_i, z11_i, z12_i, z13_i, d, tmp_i + index * 4 + 16);
                 } else {
-                    const auto lower_r0 = hn::InterleaveLower(d, z00_r, z10_r);
-                    const auto upper_r0 = hn::InterleaveUpper(d, z00_r, z10_r);
-                    const auto lower_r1 = hn::InterleaveLower(d, z01_r, z11_r);
-                    const auto upper_r1 = hn::InterleaveUpper(d, z01_r, z11_r);
-                    const auto lower_r2 = hn::InterleaveLower(d, z02_r, z12_r);
-                    const auto upper_r2 = hn::InterleaveUpper(d, z02_r, z12_r);
-                    const auto lower_r3 = hn::InterleaveLower(d, z03_r, z13_r);
-                    const auto upper_r3 = hn::InterleaveUpper(d, z03_r, z13_r);
-
-                    const auto lower_i0 = hn::InterleaveLower(d, z00_i, z10_i);
-                    const auto upper_i0 = hn::InterleaveUpper(d, z00_i, z10_i);
-                    const auto lower_i1 = hn::InterleaveLower(d, z01_i, z11_i);
-                    const auto upper_i1 = hn::InterleaveUpper(d, z01_i, z11_i);
-                    const auto lower_i2 = hn::InterleaveLower(d, z02_i, z12_i);
-                    const auto upper_i2 = hn::InterleaveUpper(d, z02_i, z12_i);
-                    const auto lower_i3 = hn::InterleaveLower(d, z03_i, z13_i);
-                    const auto upper_i3 = hn::InterleaveUpper(d, z03_i, z13_i);
-
-                    hn::StoreInterleaved4(lower_r0, lower_r1, lower_r2, lower_r3, d, tmp_r + index * 8);
-                    hn::StoreInterleaved4(upper_r0, upper_r1, upper_r2, upper_r3, d, tmp_r + index * 8 + lanes * 4);
-                    hn::StoreInterleaved4(lower_i0, lower_i1, lower_i2, lower_i3, d, tmp_i + index * 8);
-                    hn::StoreInterleaved4(upper_i0, upper_i1, upper_i2, upper_i3, d, tmp_i + index * 8 + lanes * 4);
+                    TargetKernels::store_order5_bins(d, tmp_r, index, z00_r, z01_r, z02_r, z03_r,
+                                                     z10_r, z11_r, z12_r, z13_r);
+                    TargetKernels::store_order5_bins(d, tmp_i, index, z00_i, z01_i, z02_i, z03_i,
+                                                     z10_i, z11_i, z12_i, z13_i);
                 }
             }
         }

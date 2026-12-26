@@ -12,33 +12,14 @@
 
 #include <hwy/highway.h>
 
-#include "zldsp_fft_common_init.hpp"
-#include "zldsp_fft_common_structure.hpp"
+#include "init.hpp"
+#include "structure.hpp"
+#include "target.hpp"
 
 HWY_BEFORE_NAMESPACE();
 
 namespace zldsp::fft::HWY_NAMESPACE::common {
     namespace hn = hwy::HWY_NAMESPACE;
-
-    /**
-     * reverse SIMD lanes for mirrored RFFT bin blocks
-     * @tparam D
-     * @tparam V
-     * @param d
-     * @param x
-     * @return lane-reversed vector
-     */
-    template <typename D, typename V>
-    HWY_INLINE V ZLDSP_FFT_VECTORCALL reverse_rfft_bins(D d, V x) noexcept {
-        if constexpr (HWY_ARCH_ARM_A64 && (HWY_TARGET & HWY_ALL_NEON) != 0 &&
-            std::is_same_v<hn::TFromD<D>, float> && hn::MaxLanes(d) == 4) {
-            const hn::Repartition<std::uint8_t, D> bytes;
-            alignas(16) static constexpr std::uint8_t order[] = {12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3};
-            return hn::BitCast(d, hn::TableLookupBytes(hn::BitCast(bytes, x), hn::Load(bytes, order)));
-        } else {
-            return hn::Reverse(d, x);
-        }
-    }
 
     /**
      * write DC and Nyquist from packed CFFT bin zero
@@ -97,11 +78,12 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             const auto mag2_k = hn::MulAdd(xr_k, xr_k, hn::Mul(xi_k, xi_k));
             const auto mag2_mirror = hn::MulAdd(xr_mirror, xr_mirror, hn::Mul(xi_mirror, xi_mirror));
             hn::StoreU(mag2_k, d, out + k);
-            hn::StoreU(reverse_rfft_bins(d, mag2_mirror), d, out + mirror);
+            hn::StoreU(TargetKernels::reverse_rfft_bins(d, mag2_mirror), d, out + mirror);
         } else {
             common::store_complex<true>(d, out.advance_complex(k), xr_k, xi_k);
             common::store_complex<true>(d, out.advance_complex(mirror),
-                                        reverse_rfft_bins(d, xr_mirror), reverse_rfft_bins(d, xi_mirror));
+                                        TargetKernels::reverse_rfft_bins(d, xr_mirror),
+                                        TargetKernels::reverse_rfft_bins(d, xi_mirror));
         }
     }
 
@@ -138,8 +120,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             const auto r2_raw = hn::LoadU(d, in.real + cfft_size - k - lanes + 1);
             const auto i2_raw = hn::LoadU(d, in.imag + cfft_size - k - lanes + 1);
 
-            const auto r2 = reverse_rfft_bins(d, r2_raw);
-            const auto i2 = reverse_rfft_bins(d, i2_raw);
+            const auto r2 = TargetKernels::reverse_rfft_bins(d, r2_raw);
+            const auto i2 = TargetKernels::reverse_rfft_bins(d, i2_raw);
 
             const auto wc = hn::Load(d, &w[b * lanes * 2]);
             const auto ws = hn::Load(d, &w[b * lanes * 2 + lanes]);
@@ -197,8 +179,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             hn::Vec<D> r1, i1, r2_raw, i2_raw;
             common::load_complex<true>(d, buffer.advance_complex(k), r1, i1);
             common::load_complex<true>(d, buffer.advance_complex(mirror), r2_raw, i2_raw);
-            const auto r2 = reverse_rfft_bins(d, r2_raw);
-            const auto i2 = reverse_rfft_bins(d, i2_raw);
+            const auto r2 = TargetKernels::reverse_rfft_bins(d, r2_raw);
+            const auto i2 = TargetKernels::reverse_rfft_bins(d, i2_raw);
 
             const auto wc = hn::Load(d, &w[b * lanes * 2]);
             const auto ws = hn::Load(d, &w[b * lanes * 2 + lanes]);
@@ -296,7 +278,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
         // keep the loop stride dynamic on NEON to avoid excessive prefetching by Apple Clang
         // offsets within each SIMD group still use row_stride
-        const size_t loop_stride = (HWY_TARGET & HWY_ALL_NEON) != 0 ? runtime_columns + padding : row_stride;
+        const size_t loop_stride = TargetKernels::kRuntimeTransposeStride ? runtime_columns + padding : row_stride;
 
         static constexpr hn::ScalableTag<F> d;
         static constexpr size_t lanes = hn::MaxLanes(d);
@@ -436,8 +418,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             common::load_complex<true>(d, in.advance_complex(cfft_size - k - lanes + 1),
                                        r2_raw, i2_raw);
 
-            const auto r2 = reverse_rfft_bins(d, r2_raw);
-            const auto i2 = reverse_rfft_bins(d, i2_raw);
+            const auto r2 = TargetKernels::reverse_rfft_bins(d, r2_raw);
+            const auto i2 = TargetKernels::reverse_rfft_bins(d, i2_raw);
 
             const auto wc = hn::Load(d, &w[b * lanes * 2]);
             const auto ws = hn::Load(d, &w[b * lanes * 2 + lanes]);
@@ -458,8 +440,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             hn::StoreU(zr_k, d, out.real + k);
             hn::StoreU(zi_k, d, out.imag + k);
 
-            const auto zr_mirror_reversed = reverse_rfft_bins(d, zr_mirror);
-            const auto zi_mirror_reversed = reverse_rfft_bins(d, zi_mirror);
+            const auto zr_mirror_reversed = TargetKernels::reverse_rfft_bins(d, zr_mirror);
+            const auto zi_mirror_reversed = TargetKernels::reverse_rfft_bins(d, zi_mirror);
 
             hn::StoreU(zr_mirror_reversed, d, out.real + cfft_size - k - lanes + 1);
             hn::StoreU(zi_mirror_reversed, d, out.imag + cfft_size - k - lanes + 1);
@@ -525,18 +507,18 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             const size_t mirror = m - k - lanes + 1;
             const auto r1 = hn::LoadU(d, in[0] + k);
             const auto i1 = hn::LoadU(d, in[1] + k);
-            const auto r2 = reverse_rfft_bins(d, hn::LoadU(d, in[0] + mirror));
-            const auto i2 = reverse_rfft_bins(d, hn::LoadU(d, in[1] + mirror));
+            const auto r2 = TargetKernels::reverse_rfft_bins(d, hn::LoadU(d, in[0] + mirror));
+            const auto i2 = TargetKernels::reverse_rfft_bins(d, hn::LoadU(d, in[1] + mirror));
 
             hn::Vec<D> h1r, h2r, h1i, h2i;
             if constexpr (real_spectrum) {
                 h1r = hn::LoadU(d, spectrum + k);
-                h2r = reverse_rfft_bins(d, hn::LoadU(d, spectrum + mirror));
+                h2r = TargetKernels::reverse_rfft_bins(d, hn::LoadU(d, spectrum + mirror));
             } else {
                 common::load_complex<true>(d, spectrum.advance_complex(k), h1r, h1i);
                 common::load_complex<true>(d, spectrum.advance_complex(mirror), h2r, h2i);
-                h2r = reverse_rfft_bins(d, h2r);
-                h2i = reverse_rfft_bins(d, h2i);
+                h2r = TargetKernels::reverse_rfft_bins(d, h2r);
+                h2i = TargetKernels::reverse_rfft_bins(d, h2i);
             }
 
             const auto wc = hn::Load(d, w + b * lanes * 2);
@@ -563,8 +545,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
             hn::StoreU(o1r, d, out[0] + k);
             hn::StoreU(o1i, d, out[1] + k);
-            hn::StoreU(reverse_rfft_bins(d, o2r), d, out[0] + mirror);
-            hn::StoreU(reverse_rfft_bins(d, o2i), d, out[1] + mirror);
+            hn::StoreU(TargetKernels::reverse_rfft_bins(d, o2r), d, out[0] + mirror);
+            hn::StoreU(TargetKernels::reverse_rfft_bins(d, o2i), d, out[1] + mirror);
         }
     }
 
