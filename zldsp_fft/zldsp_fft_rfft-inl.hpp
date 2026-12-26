@@ -274,20 +274,25 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @tparam OutPtr
          * @param in
          * @param out
-         * @return true for squared magnitudes or disjoint complex buffers
+         * @return true if the output layout and overlap allow the hybrid forward tail
          */
         template <typename OutPtr>
         [[nodiscard]] bool can_use_hybrid_forward_tail(const F* in, OutPtr out) const noexcept {
+            // the macro pass consumes all input before the fused transpose writes any output
+            // keep the split workspace for overlapping complex buffers on larger transforms
+            const bool fused = state_.num_micro_ffts <= common::kHybridTransposeTileRows ||
+                state_.num_micro_ffts == common::kRFFTPairedRows;
             if constexpr (std::is_same_v<OutPtr, F*>) {
-                // the macro pass consumes all input before the first squared magnitude store
                 return true;
             } else if constexpr (std::is_same_v<OutPtr, common::SoAPtr<F>>) {
                 const size_t bins = state_.cfft_size + 1;
-                return !buffers_overlap(in, rfft_size_, out.real, bins) &&
-                    !buffers_overlap(in, rfft_size_, out.imag, bins) &&
-                    !buffers_overlap(out.real, bins, out.imag, bins);
+                if (buffers_overlap(out.real, bins, out.imag, bins)) {
+                    return false;
+                }
+                return fused || (!buffers_overlap(in, rfft_size_, out.real, bins) &&
+                                 !buffers_overlap(in, rfft_size_, out.imag, bins));
             } else {
-                return !buffers_overlap(in, rfft_size_, out.interleaved, rfft_size_ + 2);
+                return fused || !buffers_overlap(in, rfft_size_, out.interleaved, rfft_size_ + 2);
             }
         }
 

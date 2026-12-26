@@ -6,6 +6,10 @@
 #include <iomanip>
 #include <iostream>
 #include <memory>
+
+#if defined(ZLB_ALL_APIS) && !defined(ZLDSP_EXPERIMENT_RUNTIME_OUTPUT_REUSE)
+#define ZLDSP_EXPERIMENT_RUNTIME_OUTPUT_REUSE
+#endif
 #include "benchmark_cases.hpp"
 
 #ifndef ZLB_ALL_APIS
@@ -248,6 +252,33 @@ namespace zlbenchmark {
         return errors;
     }
 
+    template <bool SoA>
+    void check_forward_overlap(RfftCase<false, SoA>& test) {
+        const size_t bins = test.output_size();
+        const C guard = C(12345, -12345);
+        // Both layouts need N + 2 scalars. Shift the input by one for partial overlap.
+        for (size_t offset : {0, 1}) {
+            AlignedVector<C> data(bins + 2, guard);
+            auto* out = data.data() + 1;
+            auto* packed = reinterpret_cast<F*>(out);
+            std::copy(test.time.begin(), test.time.end(), packed + offset);
+            if constexpr (SoA) {
+                test.fft.forward(packed + offset, {packed, packed + bins});
+            } else {
+                test.fft.forward(packed + offset, out);
+            }
+            for (size_t i = 0; i < bins; ++i) {
+                const C value = SoA ? C(packed[i], packed[bins + i]) : out[i];
+                if (value != test.output(i)) {
+                    throw std::runtime_error("overlapping forward RFFT changed the result");
+                }
+            }
+            if (data.front() != guard || data.back() != guard) {
+                throw std::runtime_error("overlapping forward RFFT modified an output guard");
+            }
+        }
+    }
+
     template <typename Case>
     Errors check_api(int order, int repetitions, unsigned seed) {
         if constexpr (Case::convolution) {
@@ -255,8 +286,14 @@ namespace zlbenchmark {
         } else {
             const size_t n = fft_size(order);
             Case test(order);
-            using Baseline = std::conditional_t<Case::real, RfftCase < Case::backward>, CfftCase<Case::backward> >;
+            using ReferenceRFFT = zldsp::fft::HWY_STATIC_NAMESPACE::RFFT<F>;
+            using Baseline = std::conditional_t<Case::real, RfftCase<Case::backward, false, false, ReferenceRFFT>,
+                                                CfftCase<Case::backward>>;
             Baseline baseline(order);
+            if constexpr (Case::real && !Case::backward) {
+                // Force separate post-processing even when the in-place transform can fuse it.
+                baseline.fft.set_experiment_output_reuse(false);
+            }
             Errors errors;
             for (int pattern = 0; pattern < 5 + repetitions; ++pattern) {
                 test.original = make_input(n, Case::real, Case::backward, pattern, seed + pattern);
@@ -264,20 +301,15 @@ namespace zlbenchmark {
                 test.reset();
                 baseline.reset();
                 test.execute();
-                if constexpr (Case::real && !Case::backward) {
-                    // Use an in-place reference to force separate post-processing for
-                    // both complex and squared magnitude output.
-                    auto* packed = reinterpret_cast<F*>(baseline.spectrum.data());
-                    std::copy(baseline.time.begin(), baseline.time.end(), packed);
-                    baseline.fft.forward(packed, baseline.spectrum.data());
-                } else {
-                    baseline.execute();
-                }
+                baseline.execute();
                 auto expected = case_output(baseline);
                 if constexpr (Case::magnitude)
                     for (auto& value : expected)
                         value = std::norm(value);
                 errors.add(expected, case_output(test));
+                if constexpr (Case::real && !Case::backward && !Case::magnitude) {
+                    check_forward_overlap(test);
+                }
             }
             if constexpr (Case::magnitude) {
                 // Check exact and partial overlap on the last random input, including
