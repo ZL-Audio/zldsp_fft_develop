@@ -41,11 +41,33 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
+     * write DC and Nyquist from packed CFFT bin zero
+     * @tparam OutPtr complex spectrum or F* for squared magnitudes
+     * @tparam F
+     * @param out
+     * @param m packed CFFT length
+     * @param r0
+     * @param i0
+     */
+    template <typename OutPtr, typename F>
+    HWY_INLINE void store_rfft_forward_endpoints(OutPtr out, const size_t m, const F r0, const F i0) noexcept {
+        const F dc = r0 + i0;
+        const F nyquist = r0 - i0;
+        if constexpr (std::is_same_v<OutPtr, F*>) {
+            out[0] = dc * dc;
+            out[m] = nyquist * nyquist;
+        } else {
+            common::store_scalar<true>(out, dc, F{0});
+            common::store_scalar<true>(out.advance_complex(m), nyquist, F{0});
+        }
+    }
+
+    /**
      * apply forward RFFT post-processing to one pair of mirrored SIMD blocks
      * lane j pairs packed CFFT bins k + j and M - k - j with theta = pi * (k + j) / M
      * for packed CFFT length M
      * @tparam D
-     * @tparam OutPtr
+     * @tparam OutPtr complex spectrum or F* for squared magnitudes
      * @tparam V
      * @param d
      * @param out
@@ -70,10 +92,17 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         const auto xr_mirror = hn::MulAdd(dr, ws, hn::NegMulAdd(si, wc, r2));
         const auto xi_mirror = hn::NegMulAdd(dr, wc, hn::NegMulAdd(si, ws, i2));
 
-        common::store_complex<true>(d, out.advance_complex(k), xr_k, xi_k);
         // restore ascending order on the high side, including the shared center bin
-        common::store_complex<true>(d, out.advance_complex(mirror),
-                                    reverse_rfft_bins(d, xr_mirror), reverse_rfft_bins(d, xi_mirror));
+        if constexpr (std::is_same_v<OutPtr, hn::TFromD<D>*>) {
+            const auto mag2_k = hn::MulAdd(xr_k, xr_k, hn::Mul(xi_k, xi_k));
+            const auto mag2_mirror = hn::MulAdd(xr_mirror, xr_mirror, hn::Mul(xi_mirror, xi_mirror));
+            hn::StoreU(mag2_k, d, out + k);
+            hn::StoreU(reverse_rfft_bins(d, mag2_mirror), d, out + mirror);
+        } else {
+            common::store_complex<true>(d, out.advance_complex(k), xr_k, xi_k);
+            common::store_complex<true>(d, out.advance_complex(mirror),
+                                        reverse_rfft_bins(d, xr_mirror), reverse_rfft_bins(d, xi_mirror));
+        }
     }
 
     /**
@@ -95,11 +124,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         const size_t cfft_size = static_cast<size_t>(1) << cfft_order;
         static constexpr size_t lanes = hn::MaxLanes(d);
 
-        const F r0 = in.real[0];
-        const F i0 = in.imag[0];
-
-        common::store_scalar<true>(out, r0 + i0, static_cast<F>(0.0));
-        common::store_scalar<true>(out.advance_complex(cfft_size), r0 - i0, static_cast<F>(0.0));
+        store_rfft_forward_endpoints(out, cfft_size, in.real[0], in.imag[0]);
 
         const size_t num_elements = cfft_size >> 1;
         const size_t num_blocks = (num_elements + lanes - 1) / lanes;
@@ -159,9 +184,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
         F r0, i0;
         common::load_scalar<true>(buffer, r0, i0);
-        common::store_scalar<true>(buffer, r0 + i0, static_cast<F>(0.0));
-        common::store_scalar<true>(buffer.advance_complex(cfft_size),
-                                   r0 - i0, static_cast<F>(0.0));
+        store_rfft_forward_endpoints(buffer, cfft_size, r0, i0);
 
         const size_t num_elements = cfft_size >> 1;
         const size_t num_blocks = (num_elements + lanes - 1) / lanes;
@@ -289,8 +312,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
         const size_t m = rows * columns;
         if constexpr (single_tile) {
-            common::store_scalar<true>(out, low.real[0] + low.imag[0], F{0});
-            common::store_scalar<true>(out.advance_complex(m), low.real[0] - low.imag[0], F{0});
+            store_rfft_forward_endpoints(out, m, low.real[0], low.imag[0]);
         }
 
         for (size_t col = 0; col < columns / 2; col += 2) {
@@ -562,91 +584,6 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                                           const F* HWY_RESTRICT w) noexcept {
         dispatch_rfft_tag<F>(cfft_order, [&](auto d) HWY_ATTR {
             execute_rfft_convolve_internal(d, in, spectrum, out, cfft_order, w);
-        });
-    }
-
-    /**
-     * execute RFFT forward post-processing and compute squared magnitude directly from paired bins,
-     * with a given SIMD tag
-     * @tparam D
-     * @tparam F
-     * @param d
-     * @param in
-     * @param out
-     * @param cfft_order
-     * @param w
-     */
-    template <typename D, typename F>
-    HWY_INLINE void execute_rfft_forward_sqr_mag_post_internal(D d, SoAPtr<F> in, F* HWY_RESTRICT out,
-                                                               const size_t cfft_order,
-                                                               const F* HWY_RESTRICT w) noexcept {
-        const size_t cfft_size = static_cast<size_t>(1) << cfft_order;
-        static constexpr size_t lanes = hn::MaxLanes(d);
-
-        const F r0 = in.real[0];
-        const F i0 = in.imag[0];
-
-        const F dc = r0 + i0;
-        const F nyquist = r0 - i0;
-
-        out[0] = dc * dc;
-        out[cfft_size] = nyquist * nyquist;
-
-        const size_t num_elements = cfft_size >> 1;
-        const size_t num_blocks = (num_elements + lanes - 1) / lanes;
-
-        for (size_t b = 0; b < num_blocks; ++b) {
-            const size_t k = b * lanes + 1;
-
-            const auto r1 = hn::LoadU(d, in.real + k);
-            const auto i1 = hn::LoadU(d, in.imag + k);
-
-            const auto r2_raw = hn::LoadU(d, in.real + cfft_size - k - lanes + 1);
-            const auto i2_raw = hn::LoadU(d, in.imag + cfft_size - k - lanes + 1);
-
-            const auto r2 = reverse_rfft_bins(d, r2_raw);
-            const auto i2 = reverse_rfft_bins(d, i2_raw);
-
-            const auto wc = hn::Load(d, &w[b * lanes * 2]);
-            const auto ws = hn::Load(d, &w[b * lanes * 2 + lanes]);
-
-            const auto si = hn::Add(i1, i2);
-            const auto dr = hn::Sub(r1, r2);
-
-            const auto xr_tmp = hn::MulAdd(si, wc, r1);
-            const auto xr_k = hn::NegMulAdd(dr, ws, xr_tmp);
-            const auto xi_tmp = hn::NegMulAdd(si, ws, i1);
-            const auto xi_k = hn::NegMulAdd(dr, wc, xi_tmp);
-
-            const auto xr_mirror_tmp = hn::NegMulAdd(si, wc, r2);
-            const auto xr_mirror = hn::MulAdd(dr, ws, xr_mirror_tmp);
-            const auto xi_mirror_tmp = hn::NegMulAdd(si, ws, i2);
-            const auto xi_mirror = hn::NegMulAdd(dr, wc, xi_mirror_tmp);
-
-            const auto mag2_k = hn::MulAdd(xr_k, xr_k, hn::Mul(xi_k, xi_k));
-            const auto mag2_mirror = hn::MulAdd(xr_mirror, xr_mirror, hn::Mul(xi_mirror, xi_mirror));
-
-            hn::StoreU(mag2_k, d, out + k);
-
-            const auto mag2_mirror_reversed = reverse_rfft_bins(d, mag2_mirror);
-            hn::StoreU(mag2_mirror_reversed, d, out + cfft_size - k - lanes + 1);
-        }
-    }
-
-    /**
-     * execute RFFT forward post-processing and compute squared magnitude
-     * @tparam F
-     * @param in
-     * @param out
-     * @param cfft_order
-     * @param w
-     */
-    template <typename F>
-    HWY_INLINE void execute_rfft_forward_sqr_mag_post(SoAPtr<F> in, F* HWY_RESTRICT out,
-                                                      const size_t cfft_order,
-                                                      const F* HWY_RESTRICT w) noexcept {
-        dispatch_rfft_tag<F>(cfft_order, [&](auto d) HWY_ATTR {
-            execute_rfft_forward_sqr_mag_post_internal(d, in, out, cfft_order, w);
         });
     }
 }

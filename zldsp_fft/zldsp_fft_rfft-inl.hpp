@@ -187,10 +187,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * @param scratch caller-provided workspace as documented on RFFTPlan
          */
         void forward_sqr_mag(const F* in_buffer, F* out_buffer, std::span<F> scratch) const noexcept {
-            F* data = check_scratch(scratch);
-            const auto bins = at(data, forward_cfft_output_);
-            common::execute_cfft<true>(state_, common::AoSPtr<const F>{in_buffer}, bins, data);
-            common::execute_rfft_forward_sqr_mag_post(bins, out_buffer, state_.cfft_order, rfft_w_.get());
+            execute_forward(in_buffer, out_buffer, scratch);
         }
 
         /**
@@ -273,21 +270,24 @@ namespace zldsp::fft::HWY_NAMESPACE {
         }
 
         /**
-         * check whether the real input overlaps the RFFT output spectrum, including the extra Nyquist bin and split output planes
+         * check whether the hybrid forward tail can use the output buffer
          * @tparam OutPtr
          * @param in
          * @param out
-         * @return true if input and output overlap, or if split output planes overlap
+         * @return true for squared magnitudes or disjoint complex buffers
          */
         template <typename OutPtr>
-        [[nodiscard]] bool forward_buffers_overlap(const F* in, OutPtr out) const noexcept {
-            if constexpr (std::is_same_v<OutPtr, common::SoAPtr<F>>) {
+        [[nodiscard]] bool can_use_hybrid_forward_tail(const F* in, OutPtr out) const noexcept {
+            if constexpr (std::is_same_v<OutPtr, F*>) {
+                // the macro pass consumes all input before the first squared magnitude store
+                return true;
+            } else if constexpr (std::is_same_v<OutPtr, common::SoAPtr<F>>) {
                 const size_t bins = state_.cfft_size + 1;
-                return buffers_overlap(in, rfft_size_, out.real, bins) ||
-                    buffers_overlap(in, rfft_size_, out.imag, bins) ||
-                    buffers_overlap(out.real, bins, out.imag, bins);
+                return !buffers_overlap(in, rfft_size_, out.real, bins) &&
+                    !buffers_overlap(in, rfft_size_, out.imag, bins) &&
+                    !buffers_overlap(out.real, bins, out.imag, bins);
             } else {
-                return buffers_overlap(in, rfft_size_, out.interleaved, rfft_size_ + 2);
+                return !buffers_overlap(in, rfft_size_, out.interleaved, rfft_size_ + 2);
             }
         }
 
@@ -330,7 +330,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
 
         /**
          * execute forward RFFT, fusing the transpose and post-processing for single tiles and paired bands
-         * @tparam OutPtr
+         * @tparam OutPtr complex spectrum or F* for squared magnitudes
          * @param in
          * @param out
          * @param scratch
@@ -338,7 +338,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
         template <typename OutPtr>
         void execute_forward(const F* in, OutPtr out, const std::span<F> scratch) const noexcept {
             F* data = check_scratch(scratch);
-            if (state_.num_macro_stages != 0 && reuse_outputs_ && !forward_buffers_overlap(in, out)) {
+            if (state_.num_macro_stages != 0 && reuse_outputs_ && can_use_hybrid_forward_tail(in, out)) {
                 common::execute_hybrid_macro<true>(state_, common::AoSPtr<const F>{in}, data);
                 common::dispatch_hybrid_rfft_forward_tail(state_, out, data, at(data, forward_cfft_output_),
                                                           rfft_w_.get());

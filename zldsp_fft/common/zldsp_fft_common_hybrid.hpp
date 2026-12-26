@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <type_traits>
 
 #include <hwy/highway.h>
 
@@ -112,19 +113,22 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                                                  first_shifted_row, tile.shift(tile_row * micro_fft_size_padded));
             }
 
-            if constexpr (is_forward) {
-                if (rfft_w != nullptr) {
-                    HWY_DASSERT(num_tile_rows == state.num_micro_ffts);
-                    const size_t transpose_columns = (HWY_TARGET & HWY_ALL_NEON) != 0
-                        ? state.cfft_size / num_tile_rows
-                        : micro_fft_size;
-                    transpose_rfft_single_tile<micro_order>(tile.real, tile.imag, out, transpose_columns,
-                                                            num_tile_rows, rfft_w);
-                    return;
+            if constexpr (!std::is_same_v<OutPtr, F*>) {
+                if (!is_forward || rfft_w == nullptr) {
+                    transpose_hybrid_tile<is_forward>(state, tile.real, tile.imag, out, micro_fft_size,
+                                                      micro_fft_size_padded, tile_row_begin, num_tile_rows);
+                    continue;
                 }
             }
-            transpose_hybrid_tile<is_forward>(state, tile.real, tile.imag, out, micro_fft_size,
-                                              micro_fft_size_padded, tile_row_begin, num_tile_rows);
+            if constexpr (is_forward) {
+                HWY_DASSERT(rfft_w != nullptr && num_tile_rows == state.num_micro_ffts);
+                const size_t transpose_columns = (HWY_TARGET & HWY_ALL_NEON) != 0
+                    ? state.cfft_size / num_tile_rows
+                    : micro_fft_size;
+                transpose_rfft_single_tile<micro_order>(tile.real, tile.imag, out, transpose_columns,
+                                                        num_tile_rows, rfft_w);
+                return;
+            }
         }
     }
 
@@ -168,8 +172,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         };
 
         leaf(0, a);
-        common::store_scalar<true>(out, a.real[0] + a.imag[0], F{0});
-        common::store_scalar<true>(out.advance_complex(state.cfft_size), a.real[0] - a.imag[0], F{0});
+        store_rfft_forward_endpoints(out, state.cfft_size, a.real[0], a.imag[0]);
         // logical row P in b[height] takes bins 1 through columns / 2 of row 0, including the center bin
         copy_half(b.shift(height * stride), a.shift(1));
 
@@ -260,9 +263,9 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * @tparam F
      * @tparam OutPtr
      * @param state
-     * @param out spectrum buffer available for output reuse
+     * @param out complex spectrum or F* for squared magnitudes
      * @param scratch CFFT scratch containing the macro leaves
-     * @param workspace split CFFT output buffer available for paired bands
+     * @param workspace split CFFT output buffer also used for paired bands
      * @param rfft_w forward RFFT weights
      */
     template <typename F, typename OutPtr>
@@ -279,8 +282,14 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             });
             return;
         }
-        dispatch_hybrid_tail<true>(state, out, scratch);
-        execute_rfft_forward_post_inplace(out, state.cfft_order, rfft_w);
+        if constexpr (std::is_same_v<OutPtr, F*>) {
+            // the squared magnitude output has room for only one scalar per bin
+            dispatch_hybrid_tail<true>(state, workspace, scratch);
+            execute_rfft_forward_post(workspace, out, state.cfft_order, rfft_w);
+        } else {
+            dispatch_hybrid_tail<true>(state, out, scratch);
+            execute_rfft_forward_post_inplace(out, state.cfft_order, rfft_w);
+        }
     }
 }
 

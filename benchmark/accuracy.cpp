@@ -264,9 +264,9 @@ namespace zlbenchmark {
                 test.reset();
                 baseline.reset();
                 test.execute();
-                if constexpr (Case::real && !Case::backward && !Case::magnitude) {
+                if constexpr (Case::real && !Case::backward) {
                     // Use an in-place reference to force separate post-processing for
-                    // both the single-tile and paired-band forward RFFT tests.
+                    // both complex and squared magnitude output.
                     auto* packed = reinterpret_cast<F*>(baseline.spectrum.data());
                     std::copy(baseline.time.begin(), baseline.time.end(), packed);
                     baseline.fft.forward(packed, baseline.spectrum.data());
@@ -278,6 +278,21 @@ namespace zlbenchmark {
                     for (auto& value : expected)
                         value = std::norm(value);
                 errors.add(expected, case_output(test));
+            }
+            if constexpr (Case::magnitude) {
+                // Check exact and partial overlap on the last random input, including
+                // all values outside the N/2 + 1 output bins.
+                const F guard = F(12345);
+                for (size_t offset : {0, 1}) {
+                    AlignedVector<F> data(n + 3, guard);
+                    std::copy(test.time.begin(), test.time.end(), data.begin() + 1);
+                    auto expected = data;
+                    std::copy(test.power.begin(), test.power.end(), expected.begin() + 1 + offset);
+                    test.fft.forward_sqr_mag(data.data() + 1, data.data() + 1 + offset);
+                    if (data != expected) {
+                        throw std::runtime_error("overlapping forward_sqr_mag changed the result or output guard");
+                    }
+                }
             }
             return errors;
         }
