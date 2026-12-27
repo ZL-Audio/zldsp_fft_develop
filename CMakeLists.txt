@@ -433,8 +433,9 @@ if(BENCHMARK_SELF_TESTS)
         endforeach()
     endif()
     if(TARGET zldsp_fft_accuracy_rfft)
+        # Orders 11 through 14 cover the paired NEON passes with a 32 or 64 KiB L1.
         # Cover both fused transposes. With a 64 KiB L1, float orders 19 and 20 use 256 rows.
-        foreach(order 1 2 3 6 7 8 11 12 14 15 16 17 18 19 20)
+        foreach(order 1 2 3 6 7 8 11 12 13 14 15 16 17 18 19 20)
             add_test(NAME rfft_apis_order_${order} COMMAND zldsp_fft_accuracy_rfft ${order} 3)
         endforeach()
     endif()

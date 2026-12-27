@@ -20,6 +20,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     struct KernelsNEON : Kernels128 {
         static constexpr bool kSplitOrder5Bins = true;
         static constexpr bool kRuntimeTransposeStride = true;
+        static constexpr bool kPairedStockhamRFFT = true;
 
         // store one component of the order-5 butterfly for two-lane vectors
         template <typename D, typename F, typename V>

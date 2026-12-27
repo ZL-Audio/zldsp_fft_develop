@@ -6,6 +6,7 @@
 #endif
 
 #include <cstddef>
+#include <type_traits>
 #include <utility>
 
 #include <hwy/highway.h>
@@ -18,6 +19,13 @@
 HWY_BEFORE_NAMESPACE();
 
 namespace zldsp::fft::HWY_NAMESPACE::common {
+    // the paired RFFT last pass takes two contiguous planes and the remaining radix-4 weights
+    template <typename F>
+    struct StockhamRFFTInput {
+        const F* data;
+        const F* w;
+    };
+
     /**
      * execute the remaining compile-time Stockham radix-4 passes through the fused last pass
      * @tparam n
@@ -34,7 +42,12 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     HWY_INLINE void execute_stockham_fixed_tail(F* current_in, F* current_out, OutPtr out,
                                                 const F* HWY_RESTRICT w) noexcept {
         static_assert(width <= n / 4);
-        if constexpr (width == n / 4) {
+        if constexpr (width == n / 16 && std::is_same_v<OutPtr, StockhamRFFTInput<F>*>) {
+            static_assert(is_forward);
+            // allow a vector load starting at bin one across the usual AoSoA block boundary
+            common::radix4_aosoa<true>(current_in, current_out, n, width, w);
+            *out = {current_out, w + stockham_w_stride<F>(width)};
+        } else if constexpr (width == n / 4) {
             common::radix4_last_pass_fused_aosoa<is_forward>(current_in, out, n, width, w);
         } else {
             common::radix4_aosoa(current_in, current_out, n, width, w);

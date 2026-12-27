@@ -364,15 +364,17 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * initialize twiddle factors and the scratch layout for CFFT
      * @tparam F
      * @param cfft_order
+     * @param thresholds L1 and hybrid orders, shared with the RFFT planner
      * @return initialized CFFT state
      */
     template <typename F>
-    [[nodiscard]] inline CFFTState<F> make_cfft_state(const size_t cfft_order) {
+    [[nodiscard]] inline CFFTState<F> make_cfft_state(
+        const size_t cfft_order, const std::pair<size_t, size_t> thresholds = get_hybrid_order_thresholds<F>()) {
         CFFTState<F> state;
         state.cfft_order = cfft_order;
         state.cfft_size = size_t{1} << cfft_order;
         state.micro_order = cfft_order;
-        const auto [max_l1_order, hybrid_switch_order] = get_hybrid_order_thresholds<F>();
+        const auto [max_l1_order, hybrid_switch_order] = thresholds;
         if (cfft_order >= hybrid_switch_order) {
             // each macro radix-4 stage consumes two bits; keep the leaf order at or below the L1 limit
             state.micro_order = max_l1_order - ((cfft_order - max_l1_order) % 2);
@@ -434,13 +436,53 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
+     * map bins starting at one into alternating cosine and sine vectors
+     * @param bin
+     * @param lanes
+     * @return scalar offset of the cosine weight
+     */
+    [[nodiscard]] inline constexpr size_t rfft_weight_offset(const size_t bin, const size_t lanes) noexcept {
+        const size_t i = bin - 1;
+        return i + (i & (size_t{0} - lanes));
+    }
+
+    /**
+     * pack the existing RFFT weights in the order consumed by the paired Stockham last pass
+     * @tparam F
+     * @param m packed CFFT length
+     * @param w
+     * @param packed m extra scalars following the ordinary weights
+     */
+    template <typename F>
+    inline void pack_stockham_rfft_weights(const size_t m, const F* w, F* packed) noexcept {
+        constexpr size_t lanes = hn::MaxLanes(hn::ScalableTag<F>());
+        const size_t q = m / 4;
+        HWY_DASSERT(q % (2 * lanes) == 0);
+        for (size_t k = 1; k <= q / 2; ++k) {
+            const size_t block = (k - 1) / lanes;
+            const size_t lane = lanes - 1 - (k - 1) % lanes;
+            for (size_t j = 0; j < 4; ++j) {
+                // the first argument of the pair is M - (jQ + k), in ascending lane order
+                // reflecting across M/2 negates the cosine and preserves the sine
+                const size_t bin = j * q + k;
+                const size_t src = rfft_weight_offset(j < 2 ? bin : m - bin, lanes);
+                const size_t dst = (4 * block + j) * 2 * lanes + lane;
+                packed[dst] = j < 2 ? -w[src] : w[src];
+                packed[dst + lanes] = w[src + lanes];
+            }
+        }
+    }
+
+    /**
      * generate RFFT pre/post-processing twiddle factors
      * @tparam F
      * @param cfft_order
      * @param w
+     * @param paired append weights for the paired Stockham forward pass
      */
     template <typename F>
-    inline void generate_rfft_pre_post_w(const size_t cfft_order, hwy::AlignedFreeUniquePtr<F[]>& w) {
+    inline void generate_rfft_pre_post_w(const size_t cfft_order, hwy::AlignedFreeUniquePtr<F[]>& w,
+                                         const bool paired = false) {
         const size_t lanes = dispatch_rfft_tag<F>(cfft_order, [](auto d) HWY_ATTR {
             return hn::Lanes(d);
         });
@@ -452,12 +494,11 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         }
         const size_t num_blocks = (num_elements + lanes - 1) / lanes;
         const size_t w_size = num_blocks * lanes * 2;
-        w = common::allocate_aligned<F>(w_size);
+        const bool pack_paired = TargetKernels::kPairedStockhamRFFT && paired;
+        w = common::allocate_aligned<F>(w_size + (pack_paired ? cfft_size : 0));
 
         const auto write = [&](const size_t index, const twiddle::Pair<F> p) {
-            const size_t i = index - 1;
-            // map into alternating real and imaginary vectors; lanes is a power of two
-            const size_t offset = i + (i & (size_t{0} - lanes));
+            const size_t offset = rfft_weight_offset(index, lanes);
             w[offset] = p.c;
             w[offset + lanes] = p.s;
         };
@@ -473,6 +514,10 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         }
         for (size_t k = num_elements + 1; k <= num_blocks * lanes; ++k) {
             write(k, {F{0}, F{0.5}});
+        }
+        if (pack_paired) {
+            HWY_DASSERT(w_size == cfft_size);
+            pack_stockham_rfft_weights(cfft_size, w.get(), w.get() + w_size);
         }
     }
 }

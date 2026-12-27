@@ -22,6 +22,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         static constexpr bool kLaneLocalAoS = false;
         static constexpr bool kSplitOrder5Bins = false;
         static constexpr bool kRuntimeTransposeStride = false;
+        static constexpr bool kPairedStockhamRFFT = false;
 
         // store one component of the order-5 butterfly for two-lane vectors
         template <typename D, typename F, typename V>

@@ -385,18 +385,19 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
     /**
      * perform a Stockham DIT radix-4 pass when width >= 8
+     * @tparam split_output write contiguous real and imaginary planes for the paired RFFT last pass
      * @tparam F
      * @param in_aosoa
-     * @param out_aosoa
+     * @param out
      * @param n
      * @param width
      * @param w
      */
-    template <typename F>
-    inline void radix4_aosoa(const F* HWY_RESTRICT in_aosoa, F* HWY_RESTRICT out_aosoa,
+    template <bool split_output = false, typename F>
+    inline void radix4_aosoa(const F* HWY_RESTRICT in_aosoa, F* HWY_RESTRICT out,
                              const size_t n, const size_t width, const F* HWY_RESTRICT w) noexcept {
         in_aosoa = static_cast<const F*>(HWY_ASSUME_ALIGNED(in_aosoa, HWY_ALIGNMENT));
-        out_aosoa = static_cast<F*>(HWY_ASSUME_ALIGNED(out_aosoa, HWY_ALIGNMENT));
+        out = static_cast<F*>(HWY_ASSUME_ALIGNED(out, HWY_ALIGNMENT));
 
         static constexpr hn::ScalableTag<F> d;
         static constexpr size_t lanes = hn::MaxLanes(d);
@@ -407,9 +408,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         const auto three_over_two_n = three_quarter_n << 1;
 
         const auto double_width = width << 1;
-        const auto triple_width = width * 3;
-        const auto quad_width = width << 2;
-        const auto sextuple_width = triple_width << 1;
+        const size_t out_width = split_output ? width : double_width;
+        const size_t imag_offset = split_output ? n : lanes;
 
         HWY_ASSUME(quarter_n >= lanes);
         HWY_ASSUME((quarter_n % lanes) == 0);
@@ -418,9 +418,9 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         HWY_ASSUME((quarter_n % width) == 0);
         const F* HWY_RESTRICT in_block = in_aosoa;
         const F* HWY_RESTRICT in_end = in_aosoa + (quarter_n << 1);
-        F* HWY_RESTRICT out_block = out_aosoa;
+        F* HWY_RESTRICT out_block = out;
         HWY_UNROLL(1)
-        for (; in_block < in_end; in_block += double_width, out_block += width << 3) {
+        for (; in_block < in_end; in_block += double_width, out_block += 4 * out_width) {
             size_t offset = 0;
             const F* HWY_RESTRICT w_shift = w;
             HWY_UNROLL(1)
@@ -466,16 +466,16 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 s1_r = hn::Sub(r0, t2_r);
                 s1_i = hn::Sub(i0, t2_i);
 
-                F* HWY_RESTRICT out_shift = out_block + offset;
+                F* HWY_RESTRICT out_shift = out_block + (split_output ? offset / 2 : offset);
 
                 hn::Store(hn::Add(s0_r, s2_r), d, out_shift);
-                hn::Store(hn::Add(s0_i, s2_i), d, out_shift + lanes);
-                hn::Store(hn::Add(s1_r, s3_i), d, out_shift + double_width);
-                hn::Store(hn::Sub(s1_i, s3_r), d, out_shift + double_width + lanes);
-                hn::Store(hn::Sub(s0_r, s2_r), d, out_shift + quad_width);
-                hn::Store(hn::Sub(s0_i, s2_i), d, out_shift + quad_width + lanes);
-                hn::Store(hn::Sub(s1_r, s3_i), d, out_shift + sextuple_width);
-                hn::Store(hn::Add(s1_i, s3_r), d, out_shift + sextuple_width + lanes);
+                hn::Store(hn::Add(s0_i, s2_i), d, out_shift + imag_offset);
+                hn::Store(hn::Add(s1_r, s3_i), d, out_shift + out_width);
+                hn::Store(hn::Sub(s1_i, s3_r), d, out_shift + out_width + imag_offset);
+                hn::Store(hn::Sub(s0_r, s2_r), d, out_shift + 2 * out_width);
+                hn::Store(hn::Sub(s0_i, s2_i), d, out_shift + 2 * out_width + imag_offset);
+                hn::Store(hn::Sub(s1_r, s3_i), d, out_shift + 3 * out_width);
+                hn::Store(hn::Add(s1_i, s3_r), d, out_shift + 3 * out_width + imag_offset);
             }
         }
     }

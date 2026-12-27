@@ -318,7 +318,8 @@ namespace {
             offset += count;
         }
         hwy::AlignedFreeUniquePtr<F[]> weights;
-        fft::generate_rfft_pre_post_w(order - 1, weights);
+        const bool paired = fft::use_paired_stockham_rfft<F>(order - 1, fft::get_hybrid_order_thresholds<F>().second);
+        fft::generate_rfft_pre_post_w(order - 1, weights, paired);
         if (order == 1) {
             if (weights) throw std::runtime_error("Unexpected order-1 RFFT weights");
             return;
@@ -337,6 +338,22 @@ namespace {
             } else {
                 stats.check(weights[off], F{0}, "RFFT padding", n, k);
                 stats.check(weights[off + real_lanes], F{0.5}, "RFFT padding", n, k);
+            }
+        }
+        if (paired) {
+            // The high block of each pair is stored in ascending bin order.
+            const size_t q = n / 8;
+            for (size_t i = 0; i < q / 2; i += lanes) {
+                for (size_t j = 0; j < 4; ++j) {
+                    const size_t base = n / 2 + 8 * i + 2 * j * lanes;
+                    for (size_t lane = 0; lane < lanes; ++lane) {
+                        const size_t k = (4 - j) * q - i - lanes + lane;
+                        const auto c = oracle.get(k, n, false), s = oracle.get(k, n, true, true);
+                        stats.coefficient(weights[base + lane], Reference{c.d * 0.5, c.f * 0.5f},
+                                          "paired RFFT cosine", n, k);
+                        stats.coefficient(weights[base + lanes + lane], s, "paired RFFT affine", n, k);
+                    }
+                }
             }
         }
     }
@@ -363,7 +380,7 @@ int main(const int argc, const char* const argv[]) {
             folding<double>(order, oracle, stats);
         }
         std::vector<unsigned> orders;
-        for (unsigned order = 1; order <= (quick ? 12u : 16u); ++order) orders.push_back(order);
+        for (unsigned order = 1; order <= (quick ? 14u : 16u); ++order) orders.push_back(order);
         orders.push_back(quick ? 16 : 20);
         for (const auto order : orders) {
             emitted<float>(order, oracle, stats);

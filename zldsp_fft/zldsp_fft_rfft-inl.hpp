@@ -20,6 +20,7 @@
 #include "common/execute.hpp"
 #include "common/init.hpp"
 #include "common/rfft.hpp"
+#include "common/stockham_rfft.hpp"
 
 HWY_BEFORE_NAMESPACE();
 
@@ -66,6 +67,8 @@ namespace zldsp::fft::HWY_NAMESPACE {
         ScratchSoA forward_cfft_output_;
         ScratchSoA backward_cfft_input_;
         size_t scratch_size_ = 0;
+        [[no_unique_address]] std::conditional_t<common::TargetKernels::kPairedStockhamRFFT, bool, std::false_type>
+            paired_stockham_{};
 
     public:
         /**
@@ -84,7 +87,12 @@ namespace zldsp::fft::HWY_NAMESPACE {
         }
 #endif
         explicit RFFTPlan(const size_t rfft_order) :
-            state_(common::make_cfft_state<F>(rfft_order - 1)), rfft_size_(size_t{1} << rfft_order) {
+            RFFTPlan(rfft_order, common::get_hybrid_order_thresholds<F>()) {
+        }
+
+    private:
+        RFFTPlan(const size_t rfft_order, const std::pair<size_t, size_t> thresholds) :
+            state_(common::make_cfft_state<F>(rfft_order - 1, thresholds)), rfft_size_(size_t{1} << rfft_order) {
             // the CFFT scratch comes first; the RFFT keeps its CFFT output and backward input either
             // inside the CFFT workspace or in a region of its own after it
             if (state_.cfft_order < 6) {
@@ -100,6 +108,12 @@ namespace zldsp::fft::HWY_NAMESPACE {
                 }
                 backward_cfft_input_ = {0, state_.micro_stride};
                 scratch_size_ = state_.scratch_size;
+                if constexpr (common::TargetKernels::kPairedStockhamRFFT) {
+                    paired_stockham_ = common::use_paired_stockham_rfft<F>(state_.cfft_order, thresholds.second);
+                    if (paired_stockham_) {
+                        scratch_size_ += 2 * common::paired_stockham_step<F>(state_.cfft_size);
+                    }
+                }
             } else {
                 const size_t rfft_workspace_stride = state_.cfft_size + common::get_cache_color_padding<F>();
                 const size_t rfft_workspace =
@@ -109,10 +123,11 @@ namespace zldsp::fft::HWY_NAMESPACE {
                 scratch_size_ = rfft_workspace + 2 * rfft_workspace_stride;
             }
             hwy::AlignedFreeUniquePtr<F[]> rfft_w;
-            common::generate_rfft_pre_post_w(state_.cfft_order, rfft_w);
+            common::generate_rfft_pre_post_w(state_.cfft_order, rfft_w, paired_stockham_);
             rfft_w_ = std::move(rfft_w);
         }
 
+    public:
         [[nodiscard]] size_t get_size() const noexcept {
             return rfft_size_;
         }
@@ -334,7 +349,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
         }
 
         /**
-         * execute forward RFFT, fusing the transpose and post-processing for single tiles and paired bands
+         * fuse forward RFFT post-processing with the final Stockham pass or hybrid transpose when possible
          * @tparam OutPtr complex spectrum or F* for squared magnitudes
          * @param in
          * @param out
@@ -343,6 +358,12 @@ namespace zldsp::fft::HWY_NAMESPACE {
         template <typename OutPtr>
         void execute_forward(const F* in, OutPtr out, const std::span<F> scratch) const noexcept {
             F* data = check_scratch(scratch);
+            if constexpr (common::TargetKernels::kPairedStockhamRFFT && !std::is_same_v<OutPtr, F*>) {
+                if (paired_stockham_ && reuse_outputs_) {
+                    common::execute_stockham_rfft(state_, in, out, data, rfft_w_.get());
+                    return;
+                }
+            }
             if (state_.num_macro_stages != 0 && reuse_outputs_ && can_use_hybrid_forward_tail(in, out)) {
                 common::execute_hybrid_macro<true>(state_, common::AoSPtr<const F>{in}, data);
                 common::dispatch_hybrid_rfft_forward_tail(state_, out, data, at(data, forward_cfft_output_),
