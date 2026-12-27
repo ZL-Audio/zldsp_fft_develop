@@ -502,7 +502,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             w[offset] = p.c;
             w[offset + lanes] = p.s;
         };
-        const twiddle::SplitTable roots(rfft_size, num_elements / 2, std::is_same_v<F, float>);
+        const twiddle::SplitTable roots(rfft_size, num_elements / 2);
         for (size_t k = 0; k <= num_elements / 2; ++k) {
             const auto a = roots.octant<F>(k);
             if (k != 0) {

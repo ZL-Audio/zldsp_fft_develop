@@ -108,20 +108,29 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
         return {static_cast<float>(0.5 * a.c), static_cast<float>(0.5 * (1.0 + a.s))};
     }
 
+    /**
+     * first-octant roots from the embedded grid or split tables
+     */
     class SplitTable {
+        static constexpr unsigned kGridOrder = 10;
+        static_assert(std::extent_v<decltype(detail::twiddle::kAnchors)> == (size_t{1} << (kGridOrder - 3)) + 1);
+
     public:
-        // n is a power of two >= 4; last bounds the requested first octant
-        // float_lookup skips small-grid setup for octant<float>
-        explicit SplitTable(const size_t n, const size_t last, const bool float_lookup = false)
-            : order_(static_cast<unsigned>(std::countr_zero(n))),
-              shift_(order_ > 3 ? (order_ - 3) / 2 : 0),
-              mask_((size_t{1} << shift_) - 1), fine_offset_((last >> shift_) + 1),
-              turns_scale_(std::ldexp(1.0, -static_cast<int>(order_))) {
+        /**
+         * build coarse and fine anchors for orders above kGridOrder
+         * @param n power of two, at least 4
+         * @param last largest requested index, at most n / 8
+         */
+        explicit SplitTable(const size_t n, const size_t last) :
+            order_(static_cast<unsigned>(std::countr_zero(n))) {
             assert(n >= 4 && std::has_single_bit(n) && last <= n / 8);
-            // float uses the embedded grid directly through order 10
-            if (float_lookup && order_ <= 10) {
+            if (order_ <= kGridOrder) {
                 return;
             }
+            shift_ = (order_ - 3) / 2;
+            mask_ = (size_t{1} << shift_) - 1;
+            fine_offset_ = (last >> shift_) + 1;
+            turns_scale_ = std::ldexp(1.0, -static_cast<int>(order_));
             // store coarse and fine anchors in one allocation
             anchors_.reserve(fine_offset_ + std::min(mask_, last) + 1);
             for (size_t q = 0; q < fine_offset_; ++q) {
@@ -132,22 +141,30 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
             }
         }
 
+        /**
+         * get a first-octant root
+         * @tparam F twiddle storage type
+         * @param index root index from 0 through last
+         * @return a pair of doubles for float storage or a full anchor for double storage
+         */
         template <typename F>
         [[nodiscard]] inline auto octant(const size_t index) const noexcept {
             static_assert(std::is_same_v<F, float> || std::is_same_v<F, double>);
-            if constexpr (std::is_same_v<F, float>) {
-                if (order_ <= 10) {
-                    const auto& a = detail::twiddle::kAnchors[index << (10 - order_)];
+            if (order_ <= kGridOrder) {
+                const auto& a = detail::twiddle::kAnchors[index << (kGridOrder - order_)];
+                if constexpr (std::is_same_v<F, float>) {
                     return Pair<double>{a.c.hi, a.s.hi};
+                } else {
+                    return a;
                 }
+            }
+            const auto& a = anchors_[index >> shift_];
+            const auto& b = anchors_[fine_offset_ + (index & mask_)];
+            if constexpr (std::is_same_v<F, float>) {
                 // combine anchor high words for float storage
-                const auto& a = anchors_[index >> shift_];
-                const auto& b = anchors_[fine_offset_ + (index & mask_)];
                 return Pair<double>{a.c.hi * b.c.hi - a.s.hi * b.s.hi,
                                     a.s.hi * b.c.hi + a.c.hi * b.s.hi};
             } else {
-                const auto& a = anchors_[index >> shift_];
-                const auto& b = anchors_[fine_offset_ + (index & mask_)];
                 // skip identity rotations
                 if ((index & mask_) == 0) {
                     return a;
@@ -155,16 +172,30 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
                 if ((index >> shift_) == 0) {
                     return b;
                 }
-                return Anchor{add(multiply(a.c, b.c), negate(multiply(a.s, b.s))),
-                              add(multiply(a.s, b.c), multiply(a.c, b.s))};
+                return rotate(a, b);
             }
         }
 
     private:
+        /**
+         * combine two rotations in double-double precision
+         * @param a base anchor
+         * @param b rotation to apply
+         * @return anchor for the sum of the angles
+         */
+        [[nodiscard]] static inline Anchor rotate(const Anchor& a, const Anchor& b) noexcept {
+            return {add(multiply(a.c, b.c), negate(multiply(a.s, b.s))),
+                    add(multiply(a.s, b.c), multiply(a.c, b.s))};
+        }
+
+        /**
+         * rotate the lower grid root by the residual angle
+         * @param index first-octant index
+         * @return coarse or fine anchor
+         */
         [[nodiscard]] inline Anchor anchor(const size_t index) const noexcept {
-            const unsigned coarse_shift = order_ > 10 ? order_ - 10 : 0;
-            const unsigned expand_shift = order_ < 10 ? 10 - order_ : 0;
-            const auto a = detail::twiddle::kAnchors[(index >> coarse_shift) << expand_shift];
+            const unsigned coarse_shift = order_ - kGridOrder;
+            const auto a = detail::twiddle::kAnchors[index >> coarse_shift];
             const size_t residual = index & ((size_t{1} << coarse_shift) - 1);
             if (residual == 0) {
                 return a;
@@ -180,36 +211,28 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
             }
             const auto s = add(t, multiply(multiply(t, z), ps));
             const auto c = add({1.0, 0.0}, multiply(z, pc));
-            return {add(multiply(a.c, c), negate(multiply(a.s, s))),
-                    add(multiply(a.s, c), multiply(a.c, s))};
+            return rotate(a, {c, s});
         }
 
-        unsigned order_, shift_;
-        size_t mask_, fine_offset_;
-        double turns_scale_;
+        unsigned order_, shift_ = 0;
+        size_t mask_ = 0, fine_offset_ = 0;
+        double turns_scale_ = 0.0;
         std::vector<Anchor> anchors_;
     };
 
-    // write(m, k, p) receives the forward root at (m + 1) * k
-    // generate the first two harmonics for signed radix-4 DIF and all three for Stockham
+    /**
+     * generate radix-4 twiddle factors from first-octant roots
+     * @tparam F twiddle storage type
+     * @tparam harmonics number of roots per position (2 for macro DIF, 3 for Stockham)
+     * @tparam Write callback type
+     * @param n stage size
+     * @param write receives the forward root p at index (m + 1) * k as write(m, k, p)
+     */
     template <typename F, size_t harmonics = 3, typename Write>
     inline void generate_radix4(const size_t n, const Write& write) {
         static_assert(harmonics == 2 || harmonics == 3);
         const size_t quarter = n / 4, half_n = n / 2, last = n / 8;
-        const SplitTable table(n, last, std::is_same_v<F, float>);
-        const auto emit = [&](const size_t index, const Pair<F> p) {
-            if (index < quarter) {
-                write(0, index, p);
-            }
-            if (index < half_n && (index & 1) == 0) {
-                write(1, index / 2, p);
-            }
-            if constexpr (harmonics == 3) {
-                if (index % 3 == 0) {
-                    write(2, index / 3, p);
-                }
-            }
-        };
+        const SplitTable table(n, last);
         for (size_t k = 0; k <= last; ++k) {
             const auto a = table.octant<F>(k);
             Pair<F> p;
@@ -218,17 +241,38 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
             } else {
                 p = {a.c.hi, a.s.hi};
             }
-            // emit each phase in [0, harmonics * n/4) once
-            emit(k, {p.c, -p.s});
-            emit(quarter + k, {-p.s, -p.c});
-            if constexpr (harmonics == 3) {
-                emit(half_n + k, {-p.c, p.s});
+            // skip duplicate reflections at 0 and pi/4
+            const bool reflect = k != 0 && k != last;
+            write(0, k, Pair<F>{p.c, -p.s});
+            if (reflect) {
+                write(0, quarter - k, Pair<F>{p.s, -p.c});
             }
-            if (k != 0 && k != last) {
-                emit(quarter - k, {p.s, -p.c});
-                emit(half_n - k, {-p.c, -p.s});
-                if constexpr (harmonics == 3) {
-                    emit(3 * quarter - k, {-p.s, p.c});
+            // all four phases share the parity of k for n >= 8
+            if ((k & 1) == 0) {
+                write(1, k / 2, Pair<F>{p.c, -p.s});
+                if (quarter > 1) {
+                    write(1, (quarter + k) / 2, Pair<F>{-p.s, -p.c});
+                }
+                if (reflect) {
+                    write(1, (quarter - k) / 2, Pair<F>{p.s, -p.c});
+                    write(1, (half_n - k) / 2, Pair<F>{-p.c, -p.s});
+                }
+            }
+            if constexpr (harmonics == 3) {
+                const auto third = [&](const size_t j, const Pair<F> value) {
+                    write(2, j / 3, value);
+                    if (reflect) {
+                        // swap real and imaginary parts at phase 3 * quarter - j
+                        write(2, quarter - j / 3, Pair<F>{value.s, value.c});
+                    }
+                };
+                // quarter is coprime to 3, so exactly one phase is divisible by 3
+                if (k % 3 == 0) {
+                    third(k, {p.c, -p.s});
+                } else if ((quarter + k) % 3 == 0) {
+                    third(quarter + k, {-p.s, -p.c});
+                } else {
+                    third(half_n + k, {-p.c, p.s});
                 }
             }
         }
@@ -237,10 +281,14 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
     template <typename F>
     class Stage {
     public:
-        // share octant roots across harmonics; max_index includes the multiplier
+        /**
+         * cache first-octant roots shared across harmonics
+         * @param n stage size
+         * @param max_index largest index including the harmonic multiplier
+         */
         explicit Stage(const size_t n, const size_t max_index) : n_(n) {
             const size_t last = std::min(n / 8, max_index);
-            const SplitTable table(n, last, std::is_same_v<F, float>);
+            const SplitTable table(n, last);
             roots_.reserve(last + 1);
             for (size_t k = 0; k <= last; ++k) {
                 const auto a = table.octant<F>(k);
