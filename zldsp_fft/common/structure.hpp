@@ -26,8 +26,11 @@ HWY_BEFORE_NAMESPACE();
 namespace zldsp::fft::HWY_NAMESPACE::common {
     namespace hn = hwy::HWY_NAMESPACE;
 
-    // shift() takes a precomputed scalar offset; advance_complex() counts complex samples
-    // AoS  [r0 i0 r1 i1 ...]       SoA  [r0 r1 ...] [i0 i1 ...]
+    /**
+     * view of interleaved real and imaginary values
+     * @tparam F scalar type, possibly const
+     * @note shift() counts scalar elements and advance_complex() counts complex samples
+     */
     template <typename F>
     struct AoSPtr {
         F* HWY_RESTRICT interleaved;
@@ -45,6 +48,11 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         }
     };
 
+    /**
+     * view of separate real and imaginary planes
+     * @tparam F scalar type, possibly const
+     * @note shift() counts scalar elements and advance_complex() counts complex samples
+     */
     template <typename F>
     struct SoAPtr {
         F* HWY_RESTRICT real;
@@ -63,8 +71,11 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         }
     };
 
-    // AoSoA scratch alternates vectors [r0 ... rL-1] [i0 ... iL-1].
-    // The radix-8 input advances by whole vectors of complex samples.
+    /**
+     * view of scratch with alternating real and imaginary vectors
+     * @tparam F scalar type, possibly const
+     * @pre pass scalar offsets to shift() and whole vectors of complex samples to advance_complex()
+     */
     template <typename F>
     struct AoSoAPtr {
         F* HWY_RESTRICT data;
@@ -83,16 +94,15 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     };
 
     /**
-     * load complex numbers from a pointer wrapper into SIMD registers
-     * backward transforms exchange real and imaginary components on entry and exit
-     * @tparam is_forward
-     * @tparam D
-     * @tparam Ptr
-     * @tparam V
-     * @param d
-     * @param ptr
-     * @param r
-     * @param i
+     * load a vector of complex samples
+     * @tparam is_forward false to exchange real and imaginary components
+     * @tparam D vector tag type
+     * @tparam Ptr input view, with aligned scratch allowed only for forward transforms
+     * @tparam V vector type
+     * @param d vector tag
+     * @param ptr first input sample
+     * @param r real vector in kernel order
+     * @param i imaginary vector in kernel order
      */
     template <bool is_forward, typename D, typename Ptr, typename V>
     HWY_INLINE void load_complex(D d, Ptr ptr, V& r, V& i) noexcept {
@@ -119,15 +129,15 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * store complex numbers from SIMD registers through a pointer wrapper
-     * @tparam is_forward
-     * @tparam D
-     * @tparam Ptr
-     * @tparam V
-     * @param d
-     * @param ptr
-     * @param r
-     * @param i
+     * store a vector of complex samples
+     * @tparam is_forward false to exchange real and imaginary components
+     * @tparam D vector tag type
+     * @tparam Ptr interleaved or split output view
+     * @tparam V vector type
+     * @param d vector tag
+     * @param ptr first output sample
+     * @param r real vector from the kernel
+     * @param i imaginary vector from the kernel
      */
     template <bool is_forward, typename D, typename Ptr, typename V>
     HWY_INLINE void ZLDSP_FFT_VECTORCALL store_complex(D d, Ptr ptr, const V r, const V i) noexcept {
@@ -150,13 +160,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * load a complex number from a pointer wrapper into scalars
-     * @tparam is_forward
-     * @tparam F
-     * @tparam Ptr
-     * @param ptr
-     * @param r
-     * @param i
+     * load one complex sample
+     * @tparam is_forward false to exchange real and imaginary components
+     * @tparam F scalar type
+     * @tparam Ptr interleaved or split input view
+     * @param ptr input sample address
+     * @param r real component in kernel order
+     * @param i imaginary component in kernel order
      */
     template <bool is_forward, typename F, typename Ptr>
     HWY_INLINE void load_scalar(Ptr ptr, F& r, F& i) noexcept {
@@ -170,13 +180,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * store a complex number from scalars through a pointer wrapper
-     * @tparam is_forward
-     * @tparam F
-     * @tparam Ptr
-     * @param ptr
-     * @param r
-     * @param i
+     * store one complex sample
+     * @tparam is_forward false to exchange real and imaginary components
+     * @tparam F scalar type
+     * @tparam Ptr interleaved or split output view
+     * @param ptr output sample address
+     * @param r real component from the kernel
+     * @param i imaginary component from the kernel
      */
     template <bool is_forward, typename F, typename Ptr>
     HWY_INLINE void store_scalar(Ptr ptr, const F r, const F i) noexcept {
@@ -190,10 +200,10 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * make an AoSPtr from a complex pointer
-     * @tparam F
-     * @param ptr
-     * @return AoS pointer wrapper
+     * view a writable complex array as interleaved scalars
+     * @tparam F scalar type
+     * @param ptr first complex sample
+     * @return interleaved view
      */
     template <typename F>
     [[nodiscard]] HWY_INLINE AoSPtr<F> make_aos(std::complex<F>* ptr) noexcept {
@@ -201,10 +211,10 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * make an AoSPtr from a const complex pointer
-     * @tparam F
-     * @param ptr
-     * @return AoS pointer wrapper
+     * view a read-only complex array as interleaved scalars
+     * @tparam F scalar type
+     * @param ptr first complex sample
+     * @return interleaved view
      */
     template <typename F>
     [[nodiscard]] HWY_INLINE AoSPtr<const F> make_aos(const std::complex<F>* ptr) noexcept {
@@ -212,10 +222,10 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * make a SoAPtr from two real/imaginary pointers
-     * @tparam F
-     * @param ptr
-     * @return SoA pointer wrapper
+     * view a pair of component arrays as split complex samples
+     * @tparam F scalar type
+     * @param ptr real plane followed by imaginary plane
+     * @return split view
      */
     template <typename F>
     [[nodiscard]] HWY_INLINE SoAPtr<F> make_soa(std::array<F*, 2> ptr) noexcept {
@@ -223,23 +233,23 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * perform a 4x4 matrix transpose
+     * transpose four rows, splitting the columns across vectors when needed
      * @tparam paired keep each 4x4 transpose in its original 128-bit half
-     * @tparam D
-     * @tparam V
-     * @param d
-     * @param v0
-     * @param v1
-     * @param v2
-     * @param v3
-     * @param r0
-     * @param r1
-     * @param r2
-     * @param r3
+     * @tparam D vector tag type
+     * @tparam V vector type
+     * @param d vector tag
+     * @param v0 input row 0
+     * @param v1 input row 1
+     * @param v2 input row 2
+     * @param v3 input row 3
+     * @param r0 transposed vector 0
+     * @param r1 transposed vector 1
+     * @param r2 transposed vector 2
+     * @param r3 transposed vector 3
      */
     template <bool paired = false, typename D, typename V>
-    HWY_INLINE void ZLDSP_FFT_VECTORCALL
-    transpose_4x4(D d, V v0, V v1, V v2, V v3, V& r0, V& r1, V& r2, V& r3) noexcept {
+    HWY_INLINE void ZLDSP_FFT_VECTORCALL transpose_4x4(D d, V v0, V v1, V v2, V v3, V& r0, V& r1, V& r2,
+                                                       V& r3) noexcept {
         static constexpr size_t lanes = hn::MaxLanes(d);
         static constexpr size_t vector_bytes = D{}.MaxBytes();
         static_assert(!paired || lanes == 8);

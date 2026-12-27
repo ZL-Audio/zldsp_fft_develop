@@ -14,7 +14,9 @@
 HWY_BEFORE_NAMESPACE();
 
 namespace zldsp::fft::HWY_NAMESPACE::common {
-    // SSE2, SSSE3 and SSE4 share the 128-bit schedule and the portable kernel defaults.
+    /**
+     * default 128-bit schedule shared by SSE2, SSSE3 and SSE4
+     */
     struct Kernels128 {
         static constexpr bool kCompactMacroTwiddles = false;
         static constexpr bool kStreamRadix8 = false;
@@ -25,11 +27,27 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         static constexpr bool kFixedHybridTranspose = false;
         static constexpr bool kPairedStockhamRFFT = false;
 
-        // store one component of the order-5 butterfly for two-lane vectors
+        /**
+         * store two eight-bin rows of one component for the 32-point CFFT
+         * @tparam D two-lane vector tag type
+         * @tparam F scalar type
+         * @tparam V vector type
+         * @param d vector tag
+         * @param out component buffer for all four rows
+         * @param index first row of the pair
+         * @param z00 bin 0 of both rows
+         * @param z01 bin 1 of both rows
+         * @param z02 bin 2 of both rows
+         * @param z03 bin 3 of both rows
+         * @param z10 bin 4 of both rows
+         * @param z11 bin 5 of both rows
+         * @param z12 bin 6 of both rows
+         * @param z13 bin 7 of both rows
+         */
         template <typename D, typename F, typename V>
-        static HWY_INLINE void ZLDSP_FFT_VECTORCALL
-        store_order5_bins(D d, F* out, const size_t index, V z00, V z01, V z02, V z03,
-                          V z10, V z11, V z12, V z13) noexcept {
+        static HWY_INLINE void ZLDSP_FFT_VECTORCALL store_order5_bins(D d, F* out, const size_t index, V z00, V z01,
+                                                                      V z02, V z03, V z10, V z11, V z12,
+                                                                      V z13) noexcept {
             static_assert(hn::MaxLanes(d) == 2);
             const auto lower0 = hn::InterleaveLower(d, z00, z10);
             const auto upper0 = hn::InterleaveUpper(d, z00, z10);
@@ -44,12 +62,12 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         }
 
         /**
-         * reverse SIMD lanes for mirrored RFFT bin blocks
-         * @tparam D
-         * @tparam V
-         * @param d
-         * @param x
-         * @return lane-reversed vector
+         * reverse mirrored RFFT bins
+         * @tparam D vector tag type
+         * @tparam V vector type
+         * @param d vector tag
+         * @param x block of bins in one component
+         * @return vector in reverse bin order
          */
         template <typename D, typename V>
         static HWY_INLINE V ZLDSP_FFT_VECTORCALL reverse_rfft_bins(D d, V x) noexcept {
@@ -58,14 +76,14 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
         /**
          * store one complex vector in the Stockham last pass
-         * @tparam is_forward
-         * @tparam D
-         * @tparam Ptr
-         * @tparam V
-         * @param d
-         * @param out
-         * @param r
-         * @param i
+         * @tparam is_forward false to swap components on output
+         * @tparam D vector tag type
+         * @tparam Ptr interleaved or split output view
+         * @tparam V vector type
+         * @param d vector tag
+         * @param out first complex output in the block
+         * @param r real vector from the kernel
+         * @param i imaginary vector from the kernel
          */
         template <bool is_forward, typename D, typename Ptr, typename V>
         static HWY_INLINE void ZLDSP_FFT_VECTORCALL store_last_pass(D d, Ptr out, const V r, const V i) noexcept {
@@ -73,22 +91,22 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         }
 
         /**
-         * transpose a 4x4 real/imaginary tile and immediately write AoS columns
-         * @tparam is_forward
-         * @tparam D
-         * @tparam F
-         * @tparam OutPtr
-         * @param d
-         * @param in_r
-         * @param in_i
-         * @param out
-         * @param in_stride
-         * @param out_stride
+         * transpose a 4x4 split tile into interleaved columns
+         * @tparam is_forward false to swap components on output
+         * @tparam D vector tag type
+         * @tparam F scalar type
+         * @tparam OutPtr interleaved output view
+         * @param d vector tag
+         * @param in_r first row of the real input plane
+         * @param in_i first row of the imaginary input plane
+         * @param out first output column
+         * @param in_stride input row stride in scalar elements
+         * @param out_stride output column stride in complex samples
          */
         template <bool is_forward, typename D, typename F, typename OutPtr>
-        static HWY_INLINE void transpose_store_4x4_aos(D d, const F* HWY_RESTRICT in_r,
-                                                       const F* HWY_RESTRICT in_i, OutPtr out,
-                                                       const size_t in_stride, const size_t out_stride) noexcept {
+        static HWY_INLINE void transpose_store_4x4_aos(D d, const F* HWY_RESTRICT in_r, const F* HWY_RESTRICT in_i,
+                                                       OutPtr out, const size_t in_stride,
+                                                       const size_t out_stride) noexcept {
             const auto rr0 = hn::Load(d, in_r);
             const auto rr1 = hn::Load(d, in_r + in_stride);
             const auto rr2 = hn::Load(d, in_r + 2 * in_stride);
@@ -111,24 +129,25 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
         /**
          * combine and transpose one radix-8 component for 128-bit vectors
-         * @tparam D
-         * @tparam F
-         * @param d
-         * @param out
-         * @param y00
-         * @param y01
-         * @param y02
-         * @param y03
-         * @param y10
-         * @param y11
-         * @param y12
-         * @param y13
+         * @tparam D vector tag type
+         * @tparam F scalar type
+         * @param d vector tag
+         * @param out aligned location of the first component vector
+         * @param y00 even butterfly bin 0
+         * @param y01 even butterfly bin 1
+         * @param y02 even butterfly bin 2
+         * @param y03 even butterfly bin 3
+         * @param y10 rotated odd butterfly bin 0
+         * @param y11 rotated odd butterfly bin 1
+         * @param y12 rotated odd butterfly bin 2
+         * @param y13 rotated odd butterfly bin 3
          */
         template <typename D, typename F>
-        static HWY_INLINE void ZLDSP_FFT_VECTORCALL
-        store_radix8_component(D d, F* HWY_RESTRICT out,
-                               hn::Vec<D> y00, hn::Vec<D> y01, hn::Vec<D> y02, hn::Vec<D> y03,
-                               hn::Vec<D> y10, hn::Vec<D> y11, hn::Vec<D> y12, hn::Vec<D> y13) noexcept {
+        static HWY_INLINE void ZLDSP_FFT_VECTORCALL store_radix8_component(D d, F* HWY_RESTRICT out, hn::Vec<D> y00,
+                                                                           hn::Vec<D> y01, hn::Vec<D> y02,
+                                                                           hn::Vec<D> y03, hn::Vec<D> y10,
+                                                                           hn::Vec<D> y11, hn::Vec<D> y12,
+                                                                           hn::Vec<D> y13) noexcept {
             static_assert(D{}.MaxBytes() == 16);
             static constexpr size_t lanes = hn::MaxLanes(d);
             using V = hn::Vec<D>;
@@ -161,8 +180,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                     return hn::InterleaveUpper(d, hn::Add(a, b), hn::Sub(a, b));
                 };
                 transpose_store(out, 2 * lanes, lower(y00, y10), lower(y01, y11), lower(y02, y12), lower(y03, y13));
-                transpose_store(out + 8 * lanes, 2 * lanes,
-                                upper(y00, y10), upper(y01, y11), upper(y02, y12), upper(y03, y13));
+                transpose_store(out + 8 * lanes, 2 * lanes, upper(y00, y10), upper(y01, y11), upper(y02, y12),
+                                upper(y03, y13));
             }
         }
     };

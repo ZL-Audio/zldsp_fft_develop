@@ -19,16 +19,16 @@ HWY_BEFORE_NAMESPACE();
 namespace zldsp::fft::HWY_NAMESPACE::common {
     namespace hn = hwy::HWY_NAMESPACE;
 
-    // orders 0 through 5 use registers and local storage, so the plan needs no CFFT scratch
+    // orders 0 through 5 need no caller-provided scratch
 
     /**
-     * execute hard-coded CFFT for order = 0
-     * @tparam is_forward
-     * @tparam F
-     * @tparam InPtr
-     * @tparam OutPtr
-     * @param in
-     * @param out
+     * execute the 1-point CFFT
+     * @tparam is_forward true for the forward transform
+     * @tparam F scalar type
+     * @tparam InPtr interleaved or split input view
+     * @tparam OutPtr interleaved or split output view
+     * @param in one complex input
+     * @param out one complex output
      */
     template <bool is_forward, typename F, typename InPtr, typename OutPtr>
     inline void execute_cfft_order_0(InPtr in, OutPtr out) noexcept {
@@ -38,13 +38,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * execute hard-coded CFFT for order = 1
-     * @tparam is_forward
-     * @tparam F
-     * @tparam InPtr
-     * @tparam OutPtr
-     * @param in
-     * @param out
+     * execute the 2-point CFFT
+     * @tparam is_forward true for the forward transform
+     * @tparam F scalar type
+     * @tparam InPtr interleaved or split input view
+     * @tparam OutPtr interleaved or split output view
+     * @param in 2 complex inputs
+     * @param out 2 complex outputs
      */
     template <bool is_forward, typename F, typename InPtr, typename OutPtr>
     inline void execute_cfft_order_1(InPtr in, OutPtr out) noexcept {
@@ -57,13 +57,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * execute hard-coded CFFT for order = 2
-     * @tparam is_forward
-     * @tparam F
-     * @tparam InPtr
-     * @tparam OutPtr
-     * @param in
-     * @param out
+     * execute the 4-point CFFT
+     * @tparam is_forward true for the forward transform
+     * @tparam F scalar type
+     * @tparam InPtr interleaved or split input view
+     * @tparam OutPtr interleaved or split output view
+     * @param in 4 complex inputs
+     * @param out 4 complex outputs
      */
     template <bool is_forward, typename F, typename InPtr, typename OutPtr>
     inline void execute_cfft_order_2(InPtr in, OutPtr out) noexcept {
@@ -86,13 +86,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * execute hard-coded CFFT for order = 3
-     * @tparam is_forward
-     * @tparam F
-     * @tparam InPtr
-     * @tparam OutPtr
-     * @param in
-     * @param out
+     * execute the 8-point CFFT
+     * @tparam is_forward true for the forward transform
+     * @tparam F scalar type
+     * @tparam InPtr interleaved or split input view
+     * @tparam OutPtr interleaved or split output view
+     * @param in 8 complex inputs
+     * @param out 8 complex outputs
      */
     template <bool is_forward, typename F, typename InPtr, typename OutPtr>
     inline void execute_cfft_order_3(InPtr in, OutPtr out) noexcept {
@@ -150,18 +150,18 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     /**
      * transpose and store the rows for the final radix-4 pass
      * @tparam stride distance between stored vectors in scalar elements
-     * @tparam D
-     * @tparam F
-     * @param d
-     * @param dest
-     * @param v0
-     * @param v1
-     * @param v2
-     * @param v3
+     * @tparam D vector tag type
+     * @tparam F scalar type
+     * @param d vector tag
+     * @param dest aligned start of the component buffer
+     * @param v0 input row 0
+     * @param v1 input row 1
+     * @param v2 input row 2
+     * @param v3 input row 3
      */
     template <size_t stride, typename D, typename F>
-    HWY_INLINE void ZLDSP_FFT_VECTORCALL
-    store_transposed_rows(D d, F* dest, hn::Vec<D> v0, hn::Vec<D> v1, hn::Vec<D> v2, hn::Vec<D> v3) noexcept {
+    HWY_INLINE void ZLDSP_FFT_VECTORCALL store_transposed_rows(D d, F* dest, hn::Vec<D> v0, hn::Vec<D> v1,
+                                                               hn::Vec<D> v2, hn::Vec<D> v3) noexcept {
         hn::Vec<D> r0, r1, r2, r3;
         static constexpr bool paired = hn::MaxLanes(d) == 8;
         transpose_4x4<paired>(d, v0, v1, v2, v3, r0, r1, r2, r3);
@@ -172,15 +172,15 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * execute hard-coded CFFT for order = 4
-     * @tparam is_forward
-     * @tparam F
-     * @tparam InPtr
-     * @tparam OutPtr
-     * @param in
-     * @param out
-     * @param w_r
-     * @param w_i
+     * execute the 16-point CFFT
+     * @tparam is_forward true for the forward transform
+     * @tparam F scalar type
+     * @tparam InPtr interleaved or split input view
+     * @tparam OutPtr interleaved or split output view
+     * @param in 16 complex inputs
+     * @param out 16 complex outputs
+     * @param w_r three groups of 4 real twiddle components
+     * @param w_i three groups of 4 imaginary twiddle components
      */
     template <bool is_forward, typename F, typename InPtr, typename OutPtr>
     inline void execute_cfft_order_4(InPtr in, OutPtr out, const F* HWY_RESTRICT w_r,
@@ -241,11 +241,9 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                     hn::Store(hn::InterleaveUpper(d, even_i, odd_i), d, tmp_i + 8);
                 } else {
                     hn::StoreInterleaved4(hn::LowerHalf(d4, out01_r), hn::UpperHalf(d4, out01_r),
-                                          hn::LowerHalf(d4, out23_r), hn::UpperHalf(d4, out23_r),
-                                          d4, tmp_r);
+                                          hn::LowerHalf(d4, out23_r), hn::UpperHalf(d4, out23_r), d4, tmp_r);
                     hn::StoreInterleaved4(hn::LowerHalf(d4, sum_i), hn::UpperHalf(d4, diff_i),
-                                          hn::LowerHalf(d4, diff_i), hn::UpperHalf(d4, sum_i),
-                                          d4, tmp_i);
+                                          hn::LowerHalf(d4, diff_i), hn::UpperHalf(d4, sum_i), d4, tmp_i);
                 }
             }
             hn::Vec<decltype(d4)> t1_r, t1_i;
@@ -279,14 +277,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             {
                 const auto f0_r = hn::Add(s0_r, s2_r), f0_i = hn::Add(s0_i, s2_i);
                 const auto f1_r = hn::Add(s1_r, s3_i), f1_i = hn::Sub(s1_i, s3_r);
-                store_complex<is_forward>(d, out,
-                                          hn::Combine(d, f1_r, f0_r), hn::Combine(d, f1_i, f0_i));
+                store_complex<is_forward>(d, out, hn::Combine(d, f1_r, f0_r), hn::Combine(d, f1_i, f0_i));
             }
             {
                 const auto f2_r = hn::Sub(s0_r, s2_r), f2_i = hn::Sub(s0_i, s2_i);
                 const auto f3_r = hn::Sub(s1_r, s3_i), f3_i = hn::Add(s1_i, s3_r);
-                store_complex<is_forward>(d, out.advance_complex(8),
-                                          hn::Combine(d, f3_r, f2_r), hn::Combine(d, f3_i, f2_i));
+                store_complex<is_forward>(d, out.advance_complex(8), hn::Combine(d, f3_r, f2_r),
+                                          hn::Combine(d, f3_i, f2_i));
             }
         } else if constexpr (lanes <= 4) {
             for (size_t i = 0; i < 4; i += lanes) {
@@ -335,28 +332,24 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 const auto s0_r = hn::Add(r0, t2_r), s0_i = hn::Add(i0, t2_i);
                 const auto s1_r = hn::Sub(r0, t2_r), s1_i = hn::Sub(i0, t2_i);
 
-                store_complex<is_forward>(d, out.advance_complex(i),
-                                          hn::Add(s0_r, s2_r), hn::Add(s0_i, s2_i));
-                store_complex<is_forward>(d, out.advance_complex(i + 8),
-                                          hn::Sub(s0_r, s2_r), hn::Sub(s0_i, s2_i));
-                store_complex<is_forward>(d, out.advance_complex(i + 4),
-                                          hn::Add(s1_r, s3_i), hn::Sub(s1_i, s3_r));
-                store_complex<is_forward>(d, out.advance_complex(i + 12),
-                                          hn::Sub(s1_r, s3_i), hn::Add(s1_i, s3_r));
+                store_complex<is_forward>(d, out.advance_complex(i), hn::Add(s0_r, s2_r), hn::Add(s0_i, s2_i));
+                store_complex<is_forward>(d, out.advance_complex(i + 8), hn::Sub(s0_r, s2_r), hn::Sub(s0_i, s2_i));
+                store_complex<is_forward>(d, out.advance_complex(i + 4), hn::Add(s1_r, s3_i), hn::Sub(s1_i, s3_r));
+                store_complex<is_forward>(d, out.advance_complex(i + 12), hn::Sub(s1_r, s3_i), hn::Add(s1_i, s3_r));
             }
         }
     }
 
     /**
-     * execute hard-coded CFFT for order = 5
-     * @tparam is_forward
-     * @tparam F
-     * @tparam InPtr
-     * @tparam OutPtr
-     * @param in
-     * @param out
-     * @param w_r
-     * @param w_i
+     * execute the 32-point CFFT
+     * @tparam is_forward true for the forward transform
+     * @tparam F scalar type
+     * @tparam InPtr interleaved or split input view
+     * @tparam OutPtr interleaved or split output view
+     * @param in 32 complex inputs
+     * @param out 32 complex outputs
+     * @param w_r three groups of 8 real twiddle components
+     * @param w_i three groups of 8 imaginary twiddle components
      */
     template <bool is_forward, typename F, typename InPtr, typename OutPtr>
     inline void execute_cfft_order_5(InPtr in, OutPtr out, const F* HWY_RESTRICT w_r,
@@ -402,10 +395,10 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
             const auto v0_r = y10_r, v0_i = y10_i;
             const auto v1_r = hn::Mul(hn::Add(y11_r, y11_i), inv_sqrt2),
-                v1_i = hn::Mul(hn::Sub(y11_i, y11_r), inv_sqrt2);
+                       v1_i = hn::Mul(hn::Sub(y11_i, y11_r), inv_sqrt2);
             const auto v2_r = y12_i, v2_i = hn::Neg(y12_r);
             const auto v3_r = hn::Mul(hn::Sub(y13_i, y13_r), inv_sqrt2),
-                v3_i = hn::Mul(hn::Neg(hn::Add(y13_r, y13_i)), inv_sqrt2);
+                       v3_i = hn::Mul(hn::Neg(hn::Add(y13_r, y13_i)), inv_sqrt2);
 
             const auto z00_r = hn::Add(y00_r, v0_r), z00_i = hn::Add(y00_i, v0_i);
             const auto z01_r = hn::Add(y01_r, v1_r), z01_i = hn::Add(y01_i, v1_i);
@@ -419,9 +412,9 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
             // transpose bins 0..3 and 4..7 in separate 128-bit halves
             store_transposed_rows<8>(d, tmp_r, hn::Combine(d, z10_r, z00_r), hn::Combine(d, z11_r, z01_r),
-                                       hn::Combine(d, z12_r, z02_r), hn::Combine(d, z13_r, z03_r));
+                                     hn::Combine(d, z12_r, z02_r), hn::Combine(d, z13_r, z03_r));
             store_transposed_rows<8>(d, tmp_i, hn::Combine(d, z10_i, z00_i), hn::Combine(d, z11_i, z01_i),
-                                       hn::Combine(d, z12_i, z02_i), hn::Combine(d, z13_i, z03_i));
+                                     hn::Combine(d, z12_i, z02_i), hn::Combine(d, z13_i, z03_i));
         } else {
             const auto inv_sqrt2 = hn::Set(d, kInvSqrt2);
             for (size_t index = 0; index < 4; index += lanes) {
@@ -484,10 +477,10 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                     store_transposed_rows<8>(d, tmp_i, z00_i, z01_i, z02_i, z03_i);
                     store_transposed_rows<8>(d, tmp_i + 4, z10_i, z11_i, z12_i, z13_i);
                 } else {
-                    TargetKernels::store_order5_bins(d, tmp_r, index, z00_r, z01_r, z02_r, z03_r,
-                                                     z10_r, z11_r, z12_r, z13_r);
-                    TargetKernels::store_order5_bins(d, tmp_i, index, z00_i, z01_i, z02_i, z03_i,
-                                                     z10_i, z11_i, z12_i, z13_i);
+                    TargetKernels::store_order5_bins(d, tmp_r, index, z00_r, z01_r, z02_r, z03_r, z10_r, z11_r, z12_r,
+                                                     z13_r);
+                    TargetKernels::store_order5_bins(d, tmp_i, index, z00_i, z01_i, z02_i, z03_i, z10_i, z11_i, z12_i,
+                                                     z13_i);
                 }
             }
         }
@@ -523,14 +516,10 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             const auto s0_r = hn::Add(r0, t2_r), s0_i = hn::Add(i0, t2_i);
             const auto s1_r = hn::Sub(r0, t2_r), s1_i = hn::Sub(i0, t2_i);
 
-            store_complex<is_forward>(d, out.advance_complex(k),
-                                      hn::Add(s0_r, s2_r), hn::Add(s0_i, s2_i));
-            store_complex<is_forward>(d, out.advance_complex(k + 8),
-                                      hn::Add(s1_r, s3_i), hn::Sub(s1_i, s3_r));
-            store_complex<is_forward>(d, out.advance_complex(k + 16),
-                                      hn::Sub(s0_r, s2_r), hn::Sub(s0_i, s2_i));
-            store_complex<is_forward>(d, out.advance_complex(k + 24),
-                                      hn::Sub(s1_r, s3_i), hn::Add(s1_i, s3_r));
+            store_complex<is_forward>(d, out.advance_complex(k), hn::Add(s0_r, s2_r), hn::Add(s0_i, s2_i));
+            store_complex<is_forward>(d, out.advance_complex(k + 8), hn::Add(s1_r, s3_i), hn::Sub(s1_i, s3_r));
+            store_complex<is_forward>(d, out.advance_complex(k + 16), hn::Sub(s0_r, s2_r), hn::Sub(s0_i, s2_i));
+            store_complex<is_forward>(d, out.advance_complex(k + 24), hn::Sub(s1_r, s3_i), hn::Add(s1_i, s3_r));
         }
     }
 }

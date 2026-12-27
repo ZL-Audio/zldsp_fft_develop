@@ -23,17 +23,17 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * load or reconstruct one arm's twiddle factor for a macro DIF butterfly
      * @tparam reconstruct multiply coarse and fine twiddle factors in registers
      * @tparam arm stored harmonic (1 or 2)
-     * @tparam D
-     * @tparam F
-     * @param d
+     * @tparam D vector tag type
+     * @tparam F scalar type
+     * @param d vector tag
      * @param w dense twiddles or SIMD-block fine factors
      * @param coarse four coarse scalars for the tile, when reconstructing
-     * @param wr
-     * @param wi
+     * @param wr receives the real twiddle vector
+     * @param wi receives the imaginary twiddle vector
      */
     template <bool reconstruct, size_t arm, typename D, typename F>
-    HWY_INLINE void load_macro_dif_twiddle(D d, const F* HWY_RESTRICT w, const F* HWY_RESTRICT coarse,
-                                           hn::Vec<D>& wr, hn::Vec<D>& wi) noexcept {
+    HWY_INLINE void load_macro_dif_twiddle(D d, const F* HWY_RESTRICT w, const F* HWY_RESTRICT coarse, hn::Vec<D>& wr,
+                                           hn::Vec<D>& wi) noexcept {
         static constexpr size_t lanes = hn::MaxLanes(d);
         static_assert(arm >= 1 && arm <= kMacroTwiddleHarmonics);
         static constexpr size_t component = 2 * (arm - 1);
@@ -53,23 +53,24 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     /**
      * store the odd arms of a radix-4 DIF butterfly using one twiddle and its conjugate
      * @tparam reconstruct multiply coarse and fine twiddle factors in registers
-     * @tparam D
-     * @tparam F
-     * @param d
+     * @tparam D vector tag type
+     * @tparam F scalar type
+     * @param d vector tag
      * @param w dense twiddles or SIMD-block fine factors
      * @param coarse four coarse scalars for the tile, when reconstructing
      * @param t1_r real part of x0 - x2
      * @param t1_i imaginary part of x0 - x2
      * @param t3_r real part of x1 - x3
      * @param t3_i imaginary part of x1 - x3
-     * @param out1 AoSoA output for digit +1
-     * @param out3 AoSoA output for digit -1
+     * @param out1 output vectors for digit +1
+     * @param out3 output vectors for digit -1
      */
     template <bool reconstruct, typename D, typename F>
-    HWY_INLINE void ZLDSP_FFT_VECTORCALL store_macro_dif_odd_arms(
-        D d, const F* HWY_RESTRICT w, const F* HWY_RESTRICT coarse,
-        const hn::Vec<D> t1_r, const hn::Vec<D> t1_i, const hn::Vec<D> t3_r, const hn::Vec<D> t3_i,
-        F* HWY_RESTRICT out1, F* HWY_RESTRICT out3) noexcept {
+    HWY_INLINE void ZLDSP_FFT_VECTORCALL store_macro_dif_odd_arms(D d, const F* HWY_RESTRICT w,
+                                                                  const F* HWY_RESTRICT coarse, const hn::Vec<D> t1_r,
+                                                                  const hn::Vec<D> t1_i, const hn::Vec<D> t3_r,
+                                                                  const hn::Vec<D> t3_i, F* HWY_RESTRICT out1,
+                                                                  F* HWY_RESTRICT out3) noexcept {
         static constexpr size_t lanes = hn::MaxLanes(d);
         const auto y1_r = hn::Add(t1_r, t3_i);
         const auto y1_i = hn::Sub(t1_i, t3_r);
@@ -90,22 +91,21 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * perform a subrange of a Cooley-Tukey DIF radix-4 first pass with the full node's arm spacing
-     * @tparam is_forward
+     * run part of the first DIF pass with the full node's arm spacing
+     * @tparam is_forward true for the forward transform
      * @tparam reconstruct multiply coarse and fine twiddle factors in registers
-     * @tparam F
-     * @tparam Ptr
-     * @param in
-     * @param out_aosoa
-     * @param n
-     * @param count number of butterfly positions, starting at the shifted input/output pointers
-     * @param w dense twiddles or the SIMD-block fine factors
+     * @tparam F scalar type
+     * @tparam Ptr interleaved or split input view
+     * @param in input at the first butterfly position
+     * @param out_aosoa aligned scratch at the first output position
+     * @param n full node length in complex samples
+     * @param count butterfly positions starting at the shifted pointers
+     * @param w dense twiddles or SIMD-block fine factors
      * @param coarse four coarse scalars for the tile, when reconstructing
      */
     template <bool is_forward, bool reconstruct = false, typename F, typename Ptr>
-    HWY_INLINE void radix4_first_pass_dif_fused_aosoa_range(Ptr in, F* HWY_RESTRICT out_aosoa,
-                                                            const size_t n, const size_t count,
-                                                            const F* HWY_RESTRICT w,
+    HWY_INLINE void radix4_first_pass_dif_fused_aosoa_range(Ptr in, F* HWY_RESTRICT out_aosoa, const size_t n,
+                                                            const size_t count, const F* HWY_RESTRICT w,
                                                             const F* HWY_RESTRICT coarse = nullptr) noexcept {
         static constexpr hn::ScalableTag<F> d;
         static constexpr size_t lanes = hn::MaxLanes(d);
@@ -163,24 +163,24 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 hn::Store(out2_r, d, out_shift + out_offset2);
                 hn::Store(out2_i, d, out_shift + out_offset2 + lanes);
             }
-            store_macro_dif_odd_arms<reconstruct>(d, w_shift, coarse, t1_r, t1_i, t3_r, t3_i,
-                                                  out_shift + out_offset1, out_shift + out_offset3);
+            store_macro_dif_odd_arms<reconstruct>(d, w_shift, coarse, t1_r, t1_i, t3_r, t3_i, out_shift + out_offset1,
+                                                  out_shift + out_offset3);
         }
     }
 
     /**
-     * perform a subrange of a Cooley-Tukey DIF radix-4 block with the full node's arm spacing
+     * run part of an in-place radix-4 DIF pass with the full node's arm spacing
      * @tparam reconstruct multiply coarse and fine twiddle factors in registers
-     * @tparam F
-     * @param workspace
-     * @param width
-     * @param count number of butterfly positions, starting at the shifted workspace pointer
-     * @param w dense twiddles or the SIMD-block fine factors
+     * @tparam F scalar type
+     * @param workspace aligned AoSoA data at the first butterfly position
+     * @param width distance between arms in complex samples
+     * @param count butterfly positions starting at the shifted workspace
+     * @param w dense twiddles or SIMD-block fine factors
      * @param coarse four coarse scalars for the tile, when reconstructing
      */
     template <bool reconstruct = false, typename F>
-    HWY_INLINE void radix4_dif_aosoa_block_range(F* HWY_RESTRICT workspace, const size_t width,
-                                                 const size_t count, const F* HWY_RESTRICT w,
+    HWY_INLINE void radix4_dif_aosoa_block_range(F* HWY_RESTRICT workspace, const size_t width, const size_t count,
+                                                 const F* HWY_RESTRICT w,
                                                  const F* HWY_RESTRICT coarse = nullptr) noexcept {
         static constexpr hn::ScalableTag<F> d;
         static constexpr size_t lanes = hn::MaxLanes(d);
@@ -235,16 +235,22 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 hn::Store(out2_r, d, data_shift + offset2);
                 hn::Store(out2_i, d, data_shift + offset2 + lanes);
             }
-            store_macro_dif_odd_arms<reconstruct>(d, w_shift, coarse, t1_r, t1_i, t3_r, t3_i,
-                                                  data_shift + offset1, data_shift + offset3);
+            store_macro_dif_odd_arms<reconstruct>(d, w_shift, coarse, t1_r, t1_i, t3_r, t3_i, data_shift + offset1,
+                                                  data_shift + offset3);
         }
     }
 
     /**
-     * process a radix-4 DIF node in leaf-sized segments, then visit its four children depth-first
-     * @param in AoS/SoA input at the root, nullptr for in-place AoSoA descendants
-     * @param leaves number of micro FFTs in this node
-     * @param leaf_size number of complex samples per micro FFT
+     * process a radix-4 DIF node in leaf-sized segments, then visit its children depth-first
+     * @tparam is_forward false to swap components on input at the root
+     * @tparam Ptr root input view or std::nullptr_t for descendants
+     * @tparam F scalar type
+     * @param in root input, or nullptr for in-place descendants
+     * @param workspace aligned AoSoA storage for this node and its children
+     * @param leaves number of micro CFFTs in this node
+     * @param leaf_size complex samples per leaf
+     * @param w twiddles starting at this stage
+     * @param stages layouts starting at this stage
      */
     template <bool is_forward, typename Ptr, typename F>
     inline void radix4_segmented_dif(Ptr in, F* HWY_RESTRICT workspace, const size_t leaves, const size_t leaf_size,
@@ -252,16 +258,16 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         workspace = static_cast<F*>(HWY_ASSUME_ALIGNED(workspace, HWY_ALIGNMENT));
         const size_t arm_leaves = leaves / 4;
         const size_t width = arm_leaves * leaf_size;
-        const auto range = [&]<bool reconstruct>(const size_t begin, const size_t count,
-                                                 const F* fine, const F* coarse) HWY_ATTR {
-            F* const dest = workspace + 2 * begin;
-            if constexpr (std::is_same_v<Ptr, std::nullptr_t>) {
-                radix4_dif_aosoa_block_range<reconstruct>(dest, width, count, fine, coarse);
-            } else {
-                radix4_first_pass_dif_fused_aosoa_range<is_forward, reconstruct>(
-                    in.advance_complex(begin), dest, leaves * leaf_size, count, fine, coarse);
-            }
-        };
+        const auto range = [&]<bool reconstruct>(const size_t begin, const size_t count, const F* fine, const F* coarse)
+                               HWY_ATTR {
+                                   F* const dest = workspace + 2 * begin;
+                                   if constexpr (std::is_same_v<Ptr, std::nullptr_t>) {
+                                       radix4_dif_aosoa_block_range<reconstruct>(dest, width, count, fine, coarse);
+                                   } else {
+                                       radix4_first_pass_dif_fused_aosoa_range<is_forward, reconstruct>(
+                                           in.advance_complex(begin), dest, leaves * leaf_size, count, fine, coarse);
+                                   }
+                               };
 
         if (!TargetKernels::kCompactMacroTwiddles || stages->tile_width == 0) {
             for (size_t begin = 0; begin < width; begin += leaf_size) {

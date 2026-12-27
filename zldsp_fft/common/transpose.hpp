@@ -21,14 +21,14 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     namespace hn = hwy::HWY_NAMESPACE;
 
     /**
-     * transpose one SIMD-lane-square tile and store it in column-major order
-     * @tparam D
-     * @tparam F
-     * @param d
-     * @param in
-     * @param out
-     * @param in_stride
-     * @param out_stride
+     * transpose a square tile with one vector per row into a single output plane
+     * @tparam D vector tag type
+     * @tparam F scalar type
+     * @param d vector tag
+     * @param in first row of the input plane
+     * @param out first column in the output plane
+     * @param in_stride input row stride in scalar elements
+     * @param out_stride output column stride in scalar elements
      */
     template <typename D, typename F>
     HWY_INLINE void transpose_square_component_to_soa(D d, const F* HWY_RESTRICT in, F* HWY_RESTRICT out,
@@ -57,19 +57,18 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * transpose 4x8 blocks and write output columns; each transposed vector holds
-     * cols[c] = [row0..3 at c | row0..3 at c+4] and splits the halves only at the stores
-     * @tparam is_forward
-     * @tparam D
-     * @tparam F
-     * @tparam OutPtr
-     * @param d
-     * @param in_r
-     * @param in_i
-     * @param out
-     * @param in_stride
-     * @param out_stride
-     * @param rows
+     * transpose 4x8 blocks and keep columns c and c + 4 together until the stores
+     * @tparam is_forward false to swap components on output
+     * @tparam D vector tag type
+     * @tparam F scalar type
+     * @tparam OutPtr interleaved or split output view
+     * @param d vector tag
+     * @param in_r first row of the real input plane
+     * @param in_i first row of the imaginary input plane
+     * @param out first output column
+     * @param in_stride input row stride in scalar elements
+     * @param out_stride output column stride in complex samples
+     * @param rows number of rows, a multiple of four
      */
     template <bool is_forward, typename D, typename F, typename OutPtr>
     HWY_INLINE void transpose_store_4x8(D d, const F* HWY_RESTRICT in_r, const F* HWY_RESTRICT in_i, OutPtr out,
@@ -80,9 +79,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
         const auto transpose_component = [&](const F* in) HWY_ATTR {
             std::array<hn::Vec<D>, 4> cols;
-            transpose_4x4<true>(d, hn::Load(d, in), hn::Load(d, in + in_stride),
-                                hn::Load(d, in + 2 * in_stride), hn::Load(d, in + 3 * in_stride),
-                                cols[0], cols[1], cols[2], cols[3]);
+            transpose_4x4<true>(d, hn::Load(d, in), hn::Load(d, in + in_stride), hn::Load(d, in + 2 * in_stride),
+                                hn::Load(d, in + 3 * in_stride), cols[0], cols[1], cols[2], cols[3]);
             return cols;
         };
 
@@ -118,17 +116,17 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * transpose a 2x2 real/imaginary tile and immediately write AoS columns
-     * @tparam is_forward
-     * @tparam D
-     * @tparam F
-     * @tparam OutPtr
-     * @param d
-     * @param in_r
-     * @param in_i
-     * @param out
-     * @param in_stride
-     * @param out_stride
+     * transpose a 2x2 split tile into interleaved columns
+     * @tparam is_forward false to swap components on output
+     * @tparam D vector tag type
+     * @tparam F scalar type
+     * @tparam OutPtr interleaved output view
+     * @param d vector tag
+     * @param in_r first row of the real input plane
+     * @param in_i first row of the imaginary input plane
+     * @param out first output column
+     * @param in_stride input row stride in scalar elements
+     * @param out_stride output column stride in complex samples
      */
     template <bool is_forward, typename D, typename F, typename OutPtr>
     HWY_INLINE void transpose_store_2x2_aos(D d, const F* HWY_RESTRICT in_r, const F* HWY_RESTRICT in_i, OutPtr out,
@@ -148,20 +146,19 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * transpose one hybrid micro-FFT tile into the output buffer; tile [row, col] maps to
-     * output bin col * num_micro_ffts + tile_row_begin + row
-     * on AVX2 the no-inline boundary moves to transpose_hybrid_tile_forward so the row stride can fold
-     * @tparam is_forward
-     * @tparam F
-     * @tparam OutPtr
-     * @param state
-     * @param transpose_tile_r
-     * @param transpose_tile_i
-     * @param out
-     * @param micro_fft_size
-     * @param micro_fft_size_padded
-     * @param tile_row_begin
-     * @param num_tile_rows
+     * transpose a tile of leaf CFFTs into natural order
+     * @note row r and column c map to bin c * state.num_micro_ffts + tile_row_begin + r
+     * @tparam is_forward false to swap components on output
+     * @tparam F scalar type
+     * @tparam OutPtr interleaved or split output view
+     * @param state hybrid CFFT plan
+     * @param transpose_tile_r first real row after padding
+     * @param transpose_tile_i first imaginary row after padding
+     * @param out start of the full CFFT output
+     * @param micro_fft_size complex bins per leaf
+     * @param micro_fft_size_padded padded row stride in scalar elements
+     * @param tile_row_begin global index of the first tile row
+     * @param num_tile_rows number of rows in this tile
      */
     template <bool is_forward, typename F, typename OutPtr>
 #if HWY_TARGET == HWY_AVX2
@@ -169,11 +166,10 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 #else
     HWY_NOINLINE
 #endif
-    void transpose_hybrid_tile(const CFFTState<F>& state,
-                               const F* HWY_RESTRICT transpose_tile_r,
-                               const F* HWY_RESTRICT transpose_tile_i, OutPtr out,
-                               const size_t micro_fft_size, const size_t micro_fft_size_padded,
-                               const size_t tile_row_begin, const size_t num_tile_rows) noexcept {
+        void transpose_hybrid_tile(const CFFTState<F>& state, const F* HWY_RESTRICT transpose_tile_r,
+                                   const F* HWY_RESTRICT transpose_tile_i, OutPtr out, const size_t micro_fft_size,
+                                   const size_t micro_fft_size_padded, const size_t tile_row_begin,
+                                   const size_t num_tile_rows) noexcept {
         static constexpr hn::ScalableTag<F> d;
         static constexpr size_t lanes = hn::MaxLanes(d);
         static constexpr bool is_soa = std::is_same_v<OutPtr, SoAPtr<F>>;
@@ -188,8 +184,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         if constexpr (lanes == 8) {
             for (size_t col = 0; col < micro_fft_size; col += lanes) {
                 const auto dest = out.advance_complex(col * out_stride + tile_row_begin);
-                common::transpose_store_4x8<is_forward>(d, transpose_tile_r + col, transpose_tile_i + col,
-                                                        dest, micro_fft_size_padded, out_stride, num_tile_rows);
+                common::transpose_store_4x8<is_forward>(d, transpose_tile_r + col, transpose_tile_i + col, dest,
+                                                        micro_fft_size_padded, out_stride, num_tile_rows);
             }
         } else {
             static_assert(lanes == 2 || lanes == 4);
@@ -219,12 +215,25 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         }
     }
 
-    // keep the padded input stride constant across the AVX2 call, leaving the output stride dynamic
+    /**
+     * specialize the padded input stride for AVX2 while keeping the output stride dynamic
+     * @tparam micro_order compile-time leaf order, or 0 for runtime sizes
+     * @tparam F scalar type
+     * @tparam OutPtr interleaved or split output view
+     * @param state hybrid CFFT plan
+     * @param real first real row after any backward component swap
+     * @param imag first imaginary row after any backward component swap
+     * @param out start of the full CFFT output
+     * @param runtime_size bins per leaf for runtime dispatch
+     * @param runtime_stride padded row stride in scalars for runtime dispatch
+     * @param tile_row_begin global index of the first tile row
+     * @param num_tile_rows number of rows in this tile
+     */
     template <size_t micro_order, typename F, typename OutPtr>
-    HWY_NOINLINE void transpose_hybrid_tile_forward(const CFFTState<F>& state,
-                                                    const F* HWY_RESTRICT real, const F* HWY_RESTRICT imag,
-                                                    OutPtr out, const size_t runtime_size, const size_t runtime_stride,
-                                                    const size_t tile_row_begin, const size_t num_tile_rows) noexcept {
+    HWY_NOINLINE void transpose_hybrid_tile_forward(const CFFTState<F>& state, const F* HWY_RESTRICT real,
+                                                    const F* HWY_RESTRICT imag, OutPtr out, const size_t runtime_size,
+                                                    const size_t runtime_stride, const size_t tile_row_begin,
+                                                    const size_t num_tile_rows) noexcept {
         const size_t columns = micro_order == 0 ? runtime_size : size_t{1} << micro_order;
         const size_t stride = micro_order == 0 ? runtime_stride : columns + get_transpose_padding<F>();
         transpose_hybrid_tile<true>(state, real, imag, out, columns, stride, tile_row_begin, num_tile_rows);

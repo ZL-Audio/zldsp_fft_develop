@@ -20,13 +20,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     namespace hn = hwy::HWY_NAMESPACE;
 
     /**
-     * perform a Stockham DIT radix-8 first pass from external buffers or aligned AoSoA scratch
-     * @tparam is_forward
-     * @tparam F
-     * @tparam Ptr
-     * @param in
-     * @param out_aosoa
-     * @param n
+     * run the first radix-8 pass on external input or a macro leaf
+     * @tparam is_forward true for the forward transform
+     * @tparam F scalar type
+     * @tparam Ptr interleaved, split or aligned AoSoA input view
+     * @param in complex input samples
+     * @param out_aosoa aligned buffer of 2 * n scalars
+     * @param n transform length in complex samples
      */
     template <bool is_forward, typename F, typename Ptr>
     inline void radix8_first_pass_fused_aosoa(Ptr in, F* HWY_RESTRICT out_aosoa, const size_t n) noexcept {
@@ -37,7 +37,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
         const size_t eighth_n = n >> 3;
 
-        // Keep the scratch offsets in scalar units so the runtime-order loop uses direct shifts.
+        // use scalar offsets so the runtime-order loop can shift pointers directly
         static constexpr bool aosoa = std::is_same_v<Ptr, AoSoAPtr<const F>>;
         const size_t in_offset1 = aosoa ? n >> 2 : Ptr::get_complex_offset(eighth_n);
         const size_t in_offset2 = aosoa ? n >> 1 : Ptr::get_complex_offset(n >> 2);
@@ -57,9 +57,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                     load_first_pass_complex<is_forward, local_aos>(d, in_shift.shift(offset), r, i);
                 };
                 F* HWY_RESTRICT out_shift = out_aosoa + (j << 4);
-                Kernels256::radix8_first_pass<local_aos>(d, load, out_shift,
-                                                         in_offset1, in_offset2, in_offset3, in_offset4,
-                                                         in_offset5, in_offset6, in_offset7);
+                Kernels256::radix8_first_pass<local_aos>(d, load, out_shift, in_offset1, in_offset2, in_offset3,
+                                                         in_offset4, in_offset5, in_offset6, in_offset7);
             }
         } else {
             static constexpr F kInvSqrt2 = static_cast<F>(detail::twiddle::kInvSqrt2);
@@ -133,20 +132,20 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 }
 
                 F* HWY_RESTRICT out_shift = out_aosoa + (j << 4);
-                TargetKernels::store_radix8_component(d, out_shift,
-                                                      y00_r, y01_r, y02_r, y03_r, y10_r, y11_r, y12_r, y13_r);
-                TargetKernels::store_radix8_component(d, out_shift + lanes,
-                                                      y00_i, y01_i, y02_i, y03_i, y10_i, y11_i, y12_i, y13_i);
+                TargetKernels::store_radix8_component(d, out_shift, y00_r, y01_r, y02_r, y03_r, y10_r, y11_r, y12_r,
+                                                      y13_r);
+                TargetKernels::store_radix8_component(d, out_shift + lanes, y00_i, y01_i, y02_i, y03_i, y10_i, y11_i,
+                                                      y12_i, y13_i);
             }
         }
     }
 
     /**
-     * perform a forward Stockham DIT radix-8 first pass on AoSoA
-     * @tparam F
-     * @param in_aosoa
-     * @param out_aosoa
-     * @param n
+     * run the first forward radix-8 pass on a macro leaf
+     * @tparam F scalar type
+     * @param in_aosoa aligned macro leaf in alternating real and imaginary vectors
+     * @param out_aosoa aligned buffer of 2 * n scalars
+     * @param n transform length in complex samples
      */
     template <typename F>
     inline void radix8_first_pass_aosoa(const F* HWY_RESTRICT in_aosoa, F* HWY_RESTRICT out_aosoa,

@@ -17,7 +17,9 @@
 HWY_BEFORE_NAMESPACE();
 
 namespace zldsp::fft::HWY_NAMESPACE::common {
-    // 256-bit vectors with a 16-register schedule. Lane-local layouts are specific to AVX2.
+    /**
+     * schedule 256-bit kernels for 16 vector registers, using lane-local layouts on AVX2
+     */
     struct Kernels256 : Kernels128 {
         static constexpr bool kAVX2 = HWY_TARGET == HWY_AVX2;
         static constexpr bool kCompactMacroTwiddles = true;
@@ -26,7 +28,17 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         static constexpr bool kLaneLocalAoS = kAVX2;
         static constexpr bool kFixedHybridTranspose = kAVX2;
 
-        // unpack each 128-bit half independently and restore natural order in the following stores
+        /**
+         * unpack each 128-bit half independently and defer reordering to the stores
+         * @tparam is_forward false to swap components on input
+         * @tparam D vector tag type
+         * @tparam Ptr interleaved input view
+         * @tparam V vector type
+         * @param d vector tag
+         * @param in first sample of the block
+         * @param real receives the real vector in kernel order
+         * @param imag receives the imaginary vector in kernel order
+         */
         template <bool is_forward, typename D, typename Ptr, typename V>
         static HWY_INLINE void load_lane_local_aos(D d, Ptr in, V& real, V& imag) noexcept {
             static_assert(D{}.MaxBytes() == 32);
@@ -45,7 +57,17 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             }
         }
 
-        // store AVX2 double pairs without crossing the 128-bit lane boundary
+        /**
+         * store the last pass without crossing 128-bit halves for interleaved AVX2 doubles
+         * @tparam is_forward false to swap components on output
+         * @tparam D vector tag type
+         * @tparam Ptr interleaved or split output view
+         * @tparam V vector type
+         * @param d vector tag
+         * @param out first complex output in the block
+         * @param r real vector from the kernel
+         * @param i imaginary vector from the kernel
+         */
         template <bool is_forward, typename D, typename Ptr, typename V>
         static HWY_INLINE void ZLDSP_FFT_VECTORCALL store_last_pass(D d, Ptr out, const V r, const V i) noexcept {
             if constexpr (kAVX2 && std::is_same_v<Ptr, AoSPtr<double>>) {
@@ -65,11 +87,23 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             }
         }
 
-        // interleave each pair of rows before assembling the output columns
+        /**
+         * transpose a 4x4 split tile, interleaving pairs of rows for AVX2 doubles
+         * @tparam is_forward false to swap components on output
+         * @tparam D vector tag type
+         * @tparam F scalar type
+         * @tparam OutPtr interleaved output view
+         * @param d vector tag
+         * @param in_r first row of the real input plane
+         * @param in_i first row of the imaginary input plane
+         * @param out first output column
+         * @param in_stride input row stride in scalar elements
+         * @param out_stride output column stride in complex samples
+         */
         template <bool is_forward, typename D, typename F, typename OutPtr>
-        static HWY_INLINE void transpose_store_4x4_aos(D d, const F* HWY_RESTRICT in_r,
-                                                       const F* HWY_RESTRICT in_i, OutPtr out,
-                                                       const size_t in_stride, const size_t out_stride) noexcept {
+        static HWY_INLINE void transpose_store_4x4_aos(D d, const F* HWY_RESTRICT in_r, const F* HWY_RESTRICT in_i,
+                                                       OutPtr out, const size_t in_stride,
+                                                       const size_t out_stride) noexcept {
             if constexpr (kAVX2 && std::is_same_v<F, double>) {
                 static_assert(hn::MaxLanes(d) == 4);
                 const F* const real = is_forward ? in_r : in_i;
@@ -102,28 +136,26 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
         /**
          * finish one of the streamed 256-bit radix-8 transposes
-         * @tparam D
-         * @tparam F
-         * @param d
-         * @param out_shift
-         * @param t0
-         * @param t1
-         * @param t2
-         * @param t3
-         * @param out_offset0
-         * @param out_offset1
-         * @param out_offset2
-         * @param out_offset3
+         * @tparam D vector tag type
+         * @tparam F scalar type
+         * @param d vector tag
+         * @param out_shift aligned start of the AoSoA output block
+         * @param t0 interleaved sums for bins 0 and 1
+         * @param t1 interleaved sums for bins 2 and 3
+         * @param t2 interleaved differences for bins 0 and 1
+         * @param t3 interleaved differences for bins 2 and 3
+         * @param out_offset0 scalar offset of output vector 0
+         * @param out_offset1 scalar offset of output vector 1
+         * @param out_offset2 scalar offset of output vector 2
+         * @param out_offset3 scalar offset of output vector 3
          */
         template <typename D, typename F>
-        static HWY_INLINE void ZLDSP_FFT_VECTORCALL
-        store_radix8_transpose(D d, F* HWY_RESTRICT out_shift,
-                               hn::Vec<D> t0, hn::Vec<D> t1,
-                               hn::Vec<D> t2, hn::Vec<D> t3,
-                               const size_t out_offset0,
-                               const size_t out_offset1,
-                               const size_t out_offset2,
-                               const size_t out_offset3) noexcept {
+        static HWY_INLINE void ZLDSP_FFT_VECTORCALL store_radix8_transpose(D d, F* HWY_RESTRICT out_shift,
+                                                                           hn::Vec<D> t0, hn::Vec<D> t1, hn::Vec<D> t2,
+                                                                           hn::Vec<D> t3, const size_t out_offset0,
+                                                                           const size_t out_offset1,
+                                                                           const size_t out_offset2,
+                                                                           const size_t out_offset3) noexcept {
             static constexpr size_t vector_bytes = D{}.MaxBytes();
             static_assert(vector_bytes == 32, "radix-8 streamed transpose requires 256-bit vectors");
             if constexpr (sizeof(F) == 8) {
@@ -154,33 +186,29 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         /**
          * combine one radix-8 component and transpose it a frequency pair at a time
          * @tparam local_aos exchange the middle two blocks to undo the lane-local input unpack
-         * @tparam D
-         * @tparam F
-         * @param d
-         * @param out_shift
-         * @param y00
-         * @param y01
-         * @param y02
-         * @param y03
-         * @param y10
-         * @param y11
-         * @param y12
-         * @param y13
-         * @param component_offset
+         * @tparam D vector tag type
+         * @tparam F scalar type
+         * @param d vector tag
+         * @param out_shift aligned start of the AoSoA output block
+         * @param y00 even butterfly bin 0
+         * @param y01 even butterfly bin 1
+         * @param y02 even butterfly bin 2
+         * @param y03 even butterfly bin 3
+         * @param y10 rotated odd butterfly bin 0
+         * @param y11 rotated odd butterfly bin 1
+         * @param y12 rotated odd butterfly bin 2
+         * @param y13 rotated odd butterfly bin 3
+         * @param component_offset zero for real values or one vector length for imaginary values
          */
         template <bool local_aos, typename D, typename F>
-        static HWY_INLINE void ZLDSP_FFT_VECTORCALL
-        store_radix8_first_pass_component(D d, F* HWY_RESTRICT out_shift,
-                                          hn::Vec<D> y00, hn::Vec<D> y01,
-                                          hn::Vec<D> y02, hn::Vec<D> y03,
-                                          hn::Vec<D> y10, hn::Vec<D> y11,
-                                          hn::Vec<D> y12, hn::Vec<D> y13,
-                                          const size_t component_offset) noexcept {
+        static HWY_INLINE void ZLDSP_FFT_VECTORCALL store_radix8_first_pass_component(
+            D d, F* HWY_RESTRICT out_shift, hn::Vec<D> y00, hn::Vec<D> y01, hn::Vec<D> y02, hn::Vec<D> y03,
+            hn::Vec<D> y10, hn::Vec<D> y11, hn::Vec<D> y12, hn::Vec<D> y13, const size_t component_offset) noexcept {
             static constexpr size_t lanes = hn::MaxLanes(d);
 
             using V = hn::Vec<D>;
-            const auto interleave_pair = [&](V even0, V even1, V odd0, V odd1,
-                                             V& sum_lo, V& sum_hi, V& diff_lo, V& diff_hi) HWY_ATTR {
+            const auto interleave_pair = [&](V even0, V even1, V odd0, V odd1, V& sum_lo, V& sum_hi, V& diff_lo,
+                                             V& diff_hi) HWY_ATTR {
                 if constexpr (lanes == 8) {
                     // start separate 4x4 transposes for the sums and differences in each 128-bit half
                     const auto sum0 = hn::Add(even0, odd0);
@@ -217,39 +245,36 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
             static constexpr size_t upper_half = (local_aos ? 4 : 8) * lanes;
             static constexpr size_t second_pair = (local_aos ? 8 : 4) * lanes;
-            store_radix8_transpose(d, out_shift,
-                                   sum01_lo, sum23_lo, diff01_lo, diff23_lo,
-                                   component_offset, component_offset + 2 * lanes,
-                                   component_offset + upper_half, component_offset + upper_half + 2 * lanes);
-            store_radix8_transpose(d, out_shift,
-                                   sum01_hi, sum23_hi, diff01_hi, diff23_hi,
+            store_radix8_transpose(d, out_shift, sum01_lo, sum23_lo, diff01_lo, diff23_lo, component_offset,
+                                   component_offset + 2 * lanes, component_offset + upper_half,
+                                   component_offset + upper_half + 2 * lanes);
+            store_radix8_transpose(d, out_shift, sum01_hi, sum23_hi, diff01_hi, diff23_hi,
                                    component_offset + second_pair, component_offset + second_pair + 2 * lanes,
                                    component_offset + 12 * lanes, component_offset + 14 * lanes);
         }
 
         /**
-         * perform a 256-bit radix-8 first pass using bounded scratch and streamed transposes
+         * stream the first radix-8 pass through two four-point butterflies
          * @tparam local_aos keep the lane-local AoS unpack order until the stores
-         * @tparam D
-         * @tparam Load
-         * @tparam F
-         * @param d
-         * @param load
-         * @param out_shift
-         * @param in_offset1
-         * @param in_offset2
-         * @param in_offset3
-         * @param in_offset4
-         * @param in_offset5
-         * @param in_offset6
-         * @param in_offset7
+         * @tparam D vector tag type
+         * @tparam Load input callback type
+         * @tparam F scalar type
+         * @param d vector tag
+         * @param load loads real and imaginary vectors at a scalar offset
+         * @param out_shift aligned start of the AoSoA output block
+         * @param in_offset1 scalar offset of input arm 1
+         * @param in_offset2 scalar offset of input arm 2
+         * @param in_offset3 scalar offset of input arm 3
+         * @param in_offset4 scalar offset of input arm 4
+         * @param in_offset5 scalar offset of input arm 5
+         * @param in_offset6 scalar offset of input arm 6
+         * @param in_offset7 scalar offset of input arm 7
          */
         template <bool local_aos, typename D, typename Load, typename F>
-        static HWY_INLINE void radix8_first_pass(D d, Load&& load, F* HWY_RESTRICT out_shift,
-                                                 const size_t in_offset1, const size_t in_offset2,
-                                                 const size_t in_offset3, const size_t in_offset4,
-                                                 const size_t in_offset5, const size_t in_offset6,
-                                                 const size_t in_offset7) noexcept {
+        static HWY_INLINE void radix8_first_pass(D d, Load&& load, F* HWY_RESTRICT out_shift, const size_t in_offset1,
+                                                 const size_t in_offset2, const size_t in_offset3,
+                                                 const size_t in_offset4, const size_t in_offset5,
+                                                 const size_t in_offset6, const size_t in_offset7) noexcept {
             static constexpr size_t lanes = hn::MaxLanes(d);
             static constexpr F kInvSqrt2 = static_cast<F>(detail::twiddle::kInvSqrt2);
             const auto inv_sqrt2 = hn::Set(d, kInvSqrt2);
@@ -318,8 +343,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 return y;
             };
 
-            // stage the first imaginary component while computing the other butterfly
-            // on AVX2 float the odd arm goes first to keep fewer vectors live across the real stores
+            // save one imaginary component while computing the second butterfly
+            // computing the odd arm first for AVX2 floats keeps fewer vectors live across real stores
             static constexpr bool odd_first = kAVX2 && std::is_same_v<F, float>;
             auto first = odd_first ? compute_odd() : compute_even();
             HWY_ALIGN F first_imag[4 * lanes];
@@ -333,19 +358,15 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             const auto& even = odd_first ? second : first;
             const auto& odd = odd_first ? first : second;
 
-            store_radix8_first_pass_component<local_aos>(d, out_shift,
-                                                         even.r0, even.r1, even.r2, even.r3,
-                                                         odd.r0, odd.r1, odd.r2, odd.r3,
-                                                         0);
+            store_radix8_first_pass_component<local_aos>(d, out_shift, even.r0, even.r1, even.r2, even.r3, odd.r0,
+                                                         odd.r1, odd.r2, odd.r3, 0);
 
             first.i0 = hn::Load(d, first_imag);
             first.i1 = hn::Load(d, first_imag + lanes);
             first.i2 = hn::Load(d, first_imag + 2 * lanes);
             first.i3 = hn::Load(d, first_imag + 3 * lanes);
-            store_radix8_first_pass_component<local_aos>(d, out_shift,
-                                                         even.i0, even.i1, even.i2, even.i3,
-                                                         odd.i0, odd.i1, odd.i2, odd.i3,
-                                                         lanes);
+            store_radix8_first_pass_component<local_aos>(d, out_shift, even.i0, even.i1, even.i2, even.i3, odd.i0,
+                                                         odd.i1, odd.i2, odd.i3, lanes);
         }
     };
 }

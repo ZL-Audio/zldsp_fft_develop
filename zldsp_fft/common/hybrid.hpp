@@ -29,15 +29,15 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * @return first of the (P - 1) / 3 rows that wrap from negative indices
      */
     [[nodiscard]] inline constexpr size_t first_shifted_hybrid_row(const size_t rows) noexcept {
-        // choosing digit -1 at every stage gives the smallest index -(1 + 4 + ... + P/4)
+        // choosing -1 at every stage gives the smallest index -(1 + 4 + ... + P / 4)
         return rows - (rows - 1) / 3;
     }
 
     /**
      * execute one micro CFFT and place its bins in a padded transpose row
      * @tparam micro_order compile-time leaf order, or 0 for runtime dispatch
-     * @tparam F
-     * @param state
+     * @tparam F scalar type
+     * @param state hybrid CFFT plan
      * @param scratch macro leaves in physical DIF order
      * @param micro_workspace scratch shared by successive micro CFFTs
      * @param runtime_columns number of complex bins per leaf for runtime dispatch
@@ -64,22 +64,21 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             execute_stockham_micro_fixed<micro_order>(state, macro_leaf, dest, micro_workspace);
         }
         if (shift) {
-            // wrap bin zero to the last column
             dest.real[columns] = dest.real[0];
             dest.imag[columns] = dest.imag[0];
         }
     }
 
     /**
-     * execute forward micro CFFTs in tiles, with direction handled by the macro input and terminal transpose
+     * run forward leaf CFFTs in tiles and restore the transform direction on output
      * @tparam micro_order compile-time leaf order, or 0 for runtime dispatch
-     * @tparam is_forward
-     * @tparam F
-     * @tparam OutPtr
-     * @param state
-     * @param out
-     * @param scratch [macro leaves] [tile real] [tile imag] [micro workspace shared by successive rows]
-     * @param rfft_w forward post-processing weights when all rows fit in a single tile
+     * @tparam is_forward true for the forward transform
+     * @tparam F scalar type
+     * @tparam OutPtr complex output view or F* for squared magnitudes
+     * @param state hybrid CFFT plan
+     * @param out complex samples, spectrum or squared magnitudes
+     * @param scratch macro leaves followed by two tile planes and a reusable leaf buffer
+     * @param rfft_w forward RFFT weights for a single tile, or nullptr for a CFFT
      */
     template <size_t micro_order, bool is_forward, typename F, typename OutPtr>
     HWY_NOINLINE void execute_hybrid_tail(const CFFTState<F>& state, OutPtr out, F* HWY_RESTRICT scratch,
@@ -103,12 +102,10 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         F* HWY_RESTRICT micro_workspace = transpose_tile_i + state.transpose_tile_stride;
         const SoAPtr<F> tile{transpose_tile_r + padding, transpose_tile_i + padding};
 
-        // process micro CFFTs one reusable transpose tile at a time
         for (size_t tile_row_begin = 0; tile_row_begin < state.num_micro_ffts; tile_row_begin += kTransposeTileRows) {
             const size_t tile_row_end = std::min<size_t>(tile_row_begin + kTransposeTileRows, state.num_micro_ffts);
             const size_t num_tile_rows = tile_row_end - tile_row_begin;
 
-            // execute micro CFFTs in natural output-row order
             for (size_t tile_row = 0; tile_row < num_tile_rows; ++tile_row) {
                 const size_t output_row = tile_row_begin + tile_row;
                 execute_hybrid_leaf<micro_order>(state, scratch, micro_workspace, micro_fft_size, output_row,
@@ -118,10 +115,10 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             if constexpr (!std::is_same_v<OutPtr, F*>) {
                 if (!is_forward || rfft_w == nullptr) {
                     if constexpr (TargetKernels::kFixedHybridTranspose) {
-                        // float SoA already addresses each plane in a separate loop
-                        static constexpr bool split_float = std::is_same_v<F, float> &&
-                                                            std::is_same_v<OutPtr, SoAPtr<F>>;
-                        // exchange planes for inverse so each order needs only the forward transpose
+                        // split float output already uses a separate loop per plane
+                        static constexpr bool split_float =
+                            std::is_same_v<F, float> && std::is_same_v<OutPtr, SoAPtr<F>>;
+                        // swap planes to share the forward transpose with the backward path
                         transpose_hybrid_tile_forward<split_float ? 0 : micro_order>(
                             state, is_forward ? tile.real : tile.imag, is_forward ? tile.imag : tile.real, out,
                             micro_fft_size, micro_fft_size_padded, tile_row_begin, num_tile_rows);
@@ -134,11 +131,10 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             }
             if constexpr (is_forward) {
                 HWY_DASSERT(rfft_w != nullptr && num_tile_rows == state.num_micro_ffts);
-                const size_t transpose_columns = TargetKernels::kRuntimeTransposeStride
-                    ? state.cfft_size / num_tile_rows
-                    : micro_fft_size;
-                transpose_rfft_single_tile<micro_order>(tile.real, tile.imag, out, transpose_columns,
-                                                        num_tile_rows, rfft_w);
+                const size_t transpose_columns =
+                    TargetKernels::kRuntimeTransposeStride ? state.cfft_size / num_tile_rows : micro_fft_size;
+                transpose_rfft_single_tile<micro_order>(tile.real, tile.imag, out, transpose_columns, num_tile_rows,
+                                                        rfft_w);
                 return;
             }
         }
@@ -149,13 +145,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
     /**
      * fuse the forward RFFT transpose and post-processing across two mirrored bands
-     * retain one boundary row per band so each leaf runs only once
+     * @note retaining one boundary row per band lets each leaf run once
      * @tparam micro_order compile-time leaf order, or 0 for runtime dispatch
-     * @tparam F
-     * @tparam OutPtr
-     * @param state CFFT state with P = kRFFTPairedRows leaves
-     * @param out
-     * @param scratch CFFT scratch containing the macro leaves and micro workspace
+     * @tparam F scalar type
+     * @tparam OutPtr complex spectrum or F* for squared magnitudes
+     * @param state plan with P = kRFFTPairedRows leaves
+     * @param out spectrum or squared magnitudes from DC through Nyquist
+     * @param scratch macro leaves and reusable leaf workspace
      * @param workspace split CFFT output buffer reused for two bands of kRFFTBandRows + 1 padded rows
      * @param w forward RFFT weights
      */
@@ -169,16 +165,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         static_assert(rows % (2 * height) == 0);
         const size_t columns = size_t{1} << (micro_order == 0 ? state.micro_order : micro_order);
         const size_t stride = columns + padding;
-        const size_t transpose_columns = TargetKernels::kRuntimeTransposeStride
-            ? state.cfft_size / rows
-            : columns;
+        const size_t transpose_columns = TargetKernels::kRuntimeTransposeStride ? state.cfft_size / rows : columns;
         HWY_DASSERT(state.num_micro_ffts == rows && 2 * (height + 1) * stride <= state.cfft_size);
         const auto a = workspace.shift(padding);
         const auto b = a.shift((height + 1) * stride);
         F* HWY_RESTRICT micro_workspace = scratch + 2 * state.macro_stride + 2 * state.transpose_tile_stride;
         const auto leaf = [&](const size_t row, SoAPtr<F> dest) HWY_ATTR {
-            execute_hybrid_leaf<micro_order>(state, scratch, micro_workspace, columns, row,
-                                             first_shifted_row, dest);
+            execute_hybrid_leaf<micro_order>(state, scratch, micro_workspace, columns, row, first_shifted_row, dest);
         };
         const auto copy_half = [&](SoAPtr<F> dest, SoAPtr<F> src) HWY_ATTR {
             std::copy_n(src.real, columns / 2, dest.real);
@@ -204,7 +197,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             }
             const bool last = u == t + height;
             if (last) {
-                // a[height] and b[0] share row P/2, so only the high columns need copying
+                // a[height] and b[0] share row P / 2, so only the high columns need copying
                 copy_half(b.shift(columns / 2), a.shift(height * stride + columns / 2));
             }
             HWY_UNROLL(1)
@@ -218,12 +211,12 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * execute macro Cooley-Tukey DIF CFFT into the scratch workspace
-     * @tparam is_forward
-     * @tparam F
-     * @tparam InPtr
-     * @param state CFFT state with at least one macro stage
-     * @param in
+     * write the macro DIF leaves to scratch in physical order
+     * @tparam is_forward true for the forward transform
+     * @tparam F scalar type
+     * @tparam InPtr interleaved or split input view
+     * @param state plan with at least one macro stage
+     * @param in complex input samples
      * @param scratch aligned scratch of at least state.scratch_size elements
      */
     template <bool is_forward, typename F, typename InPtr>
@@ -234,8 +227,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
     /**
      * dispatch the hybrid tail by micro CFFT order
-     * @tparam Func
-     * @param micro_order
+     * @tparam Func callback type
+     * @param micro_order base-2 logarithm of the leaf length
      * @param func callable specialized on the leaf order, or 0 for runtime dispatch
      */
     template <typename Func>
@@ -256,11 +249,11 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
     /**
      * dispatch the hybrid CFFT tail after the macro pass has consumed the input
-     * @tparam is_forward
-     * @tparam F
-     * @tparam OutPtr
-     * @param state
-     * @param out
+     * @tparam is_forward true for the forward transform
+     * @tparam F scalar type
+     * @tparam OutPtr complex output view or F* for squared magnitudes
+     * @param state hybrid CFFT plan
+     * @param out complex samples, spectrum or squared magnitudes
      * @param scratch aligned scratch of at least state.scratch_size elements
      * @param rfft_w optional forward RFFT weights for the single-tile transpose
      */
@@ -274,11 +267,11 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
     /**
      * select the forward RFFT transpose and post-processing after the hybrid macro pass
-     * @tparam F
-     * @tparam OutPtr
-     * @param state
-     * @param out complex spectrum or F* for squared magnitudes
-     * @param scratch CFFT scratch containing the macro leaves
+     * @tparam F scalar type
+     * @tparam OutPtr complex spectrum or F* for squared magnitudes
+     * @param state hybrid CFFT plan
+     * @param out spectrum or squared magnitudes from DC through Nyquist
+     * @param scratch workspace containing the macro leaves
      * @param workspace split CFFT output buffer also used for paired bands
      * @param rfft_w forward RFFT weights
      */
@@ -290,7 +283,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             return;
         }
         if (state.num_micro_ffts == kRFFTPairedRows) {
-            // the fused transpose writes directly to out, leaving the split CFFT buffer free for both bands
+            // direct output leaves the split CFFT buffer free for both bands
             dispatch_hybrid_order(state.micro_order, [&]<size_t micro_order>() HWY_ATTR {
                 execute_rfft_paired_tail<micro_order>(state, out, scratch, workspace, rfft_w);
             });

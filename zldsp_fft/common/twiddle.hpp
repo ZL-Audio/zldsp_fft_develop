@@ -18,8 +18,8 @@
 
 #include "twiddle_constants.hpp"
 
-// preserve intermediate rounding; explicit FMAs remain enabled
-// Clang: use fast-honor-pragmas for fast contraction; see tools/twiddle/README.md
+// preserve intermediate rounding while allowing explicit FMAs
+// use fast-honor-pragmas with Clang as described in tools/twiddle/README.md
 #if defined(__clang__)
 #pragma float_control(precise, on, push)
 #pragma clang fp contract(off)
@@ -37,18 +37,35 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
     using detail::twiddle::Anchor;
     using detail::twiddle::DoubleDouble;
 
+    /**
+     * components of a complex root or a pair of RFFT weights
+     * @tparam F component type
+     */
     template <typename F>
-    struct Pair { F c, s; };
+    struct Pair {
+        F c, s;
+    };
 
-    // TwoSum/TwoProduct for normal values and zeros in round-to-nearest
-    // see Ogita, Rump & Oishi (2005), doi:10.1137/030601818
+    /**
+     * split a sum with TwoSum
+     * @pre round to nearest with normal intermediates or zeros
+     * @param a first addend
+     * @param b second addend
+     * @return rounded sum and its residual
+     * @see error-free transformations in Ogita, Rump and Oishi (2005), doi:10.1137/030601818
+     */
     [[nodiscard]] inline DoubleDouble two_sum(const double a, const double b) noexcept {
         const double hi = a + b;
         const double v = hi - a;
         return {hi, (a - (hi - v)) + (b - v)};
     }
 
-    // FastTwoSum; requires |hi| >= |lo|
+    /**
+     * renormalize a double-double value with FastTwoSum
+     * @param hi leading term
+     * @param lo correction no larger in magnitude than hi
+     * @return rounded sum and its residual
+     */
     [[nodiscard]] inline DoubleDouble normalize(const double hi, const double lo) noexcept {
         const double sum = hi + lo;
         return {sum, lo - (sum - hi)};
@@ -63,6 +80,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
         return {-a.hi, -a.lo};
     }
 
+    /**
+     * split a product with TwoProduct
+     * @pre round to nearest with normal intermediates or zeros
+     * @param a first factor
+     * @param b second factor
+     * @return rounded product and its residual
+     */
     [[nodiscard]] inline DoubleDouble product(const double a, const double b) noexcept {
         const double hi = a * b;
 #if HWY_NATIVE_FMA
@@ -70,7 +94,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
         const hn::CappedTag<double, 1> d;
         const double lo = hn::GetLane(hn::MulAdd(hn::Set(d, a), hn::Set(d, b), hn::Set(d, -hi)));
 #else
-        // Dekker split with 2^27 + 1; avoids software FMA on SSE2/SSE4
+        // use Dekker splitting with 2^27 + 1 to avoid software FMA on SSE2 and SSE4
         constexpr double splitter = 0x1.0000002p+27;
         const double ac = splitter * a, bc = splitter * b;
         const double ah = ac - (ac - a), bh = bc - (bc - b);
@@ -94,17 +118,23 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
 #endif
     }
 
+    /**
+     * retain the sine residual through the addition before exact scaling
+     * @param a first-quadrant anchor
+     * @return cos(theta) / 2 and (1 + sin(theta)) / 2
+     */
     [[nodiscard]] inline Pair<double> rfft_weights(const Anchor a) noexcept {
-        // retain the residual through 1 + sin(theta), with 0 <= sin(theta) <= 1
-        // final scaling by 0.5 is exact
         const auto sum = normalize(1.0, a.s.hi);
         const auto shifted = normalize(sum.hi, sum.lo + a.s.lo);
-        // high words are already rounded
         return {0.5 * a.c.hi, 0.5 * shifted.hi};
     }
 
+    /**
+     * form both weights in double before narrowing to float
+     * @param a first-quadrant cosine and sine
+     * @return cos(theta) / 2 and (1 + sin(theta)) / 2
+     */
     [[nodiscard]] inline Pair<float> rfft_weights(const Pair<double> a) noexcept {
-        // form the final weights in double before narrowing
         return {static_cast<float>(0.5 * a.c), static_cast<float>(0.5 * (1.0 + a.s))};
     }
 
@@ -121,8 +151,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
          * @param n power of two, at least 4
          * @param last largest requested index, at most n / 8
          */
-        explicit SplitTable(const size_t n, const size_t last) :
-            order_(static_cast<unsigned>(std::countr_zero(n))) {
+        explicit SplitTable(const size_t n, const size_t last) : order_(static_cast<unsigned>(std::countr_zero(n))) {
             assert(n >= 4 && std::has_single_bit(n) && last <= n / 8);
             if (order_ <= kGridOrder) {
                 return;
@@ -131,7 +160,6 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
             mask_ = (size_t{1} << shift_) - 1;
             fine_offset_ = (last >> shift_) + 1;
             turns_scale_ = std::ldexp(1.0, -static_cast<int>(order_));
-            // store coarse and fine anchors in one allocation
             anchors_.reserve(fine_offset_ + std::min(mask_, last) + 1);
             for (size_t q = 0; q < fine_offset_; ++q) {
                 anchors_.push_back(anchor(q << shift_));
@@ -162,10 +190,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
             const auto& b = anchors_[fine_offset_ + (index & mask_)];
             if constexpr (std::is_same_v<F, float>) {
                 // combine anchor high words for float storage
-                return Pair<double>{a.c.hi * b.c.hi - a.s.hi * b.s.hi,
-                                    a.s.hi * b.c.hi + a.c.hi * b.s.hi};
+                return Pair<double>{a.c.hi * b.c.hi - a.s.hi * b.s.hi, a.s.hi * b.c.hi + a.c.hi * b.s.hi};
             } else {
-                // skip identity rotations
                 if ((index & mask_) == 0) {
                     return a;
                 }
@@ -184,8 +210,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
          * @return anchor for the sum of the angles
          */
         [[nodiscard]] static inline Anchor rotate(const Anchor& a, const Anchor& b) noexcept {
-            return {add(multiply(a.c, b.c), negate(multiply(a.s, b.s))),
-                    add(multiply(a.s, b.c), multiply(a.c, b.s))};
+            return {add(multiply(a.c, b.c), negate(multiply(a.s, b.s))), add(multiply(a.s, b.c), multiply(a.c, b.s))};
         }
 
         /**
@@ -225,7 +250,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
      * @tparam F twiddle storage type
      * @tparam harmonics number of roots per position (2 for macro DIF, 3 for Stockham)
      * @tparam Write callback type
-     * @param n stage size
+     * @param n power-of-two stage size of at least 4
      * @param write receives the forward root p at index (m + 1) * k as write(m, k, p)
      */
     template <typename F, size_t harmonics = 3, typename Write>
@@ -266,7 +291,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
                         write(2, quarter - j / 3, Pair<F>{value.s, value.c});
                     }
                 };
-                // quarter is coprime to 3, so exactly one phase is divisible by 3
+                // exactly one phase is divisible by 3 because quarter is coprime to 3
                 if (k % 3 == 0) {
                     third(k, {p.c, -p.s});
                 } else if ((quarter + k) % 3 == 0) {
@@ -278,12 +303,16 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
         }
     }
 
+    /**
+     * forward roots for a macro stage with compact twiddles
+     * @tparam F twiddle storage type
+     */
     template <typename F>
     class Stage {
     public:
         /**
          * cache first-octant roots shared across harmonics
-         * @param n stage size
+         * @param n power-of-two stage size of at least 4
          * @param max_index largest index including the harmonic multiplier
          */
         explicit Stage(const size_t n, const size_t max_index) : n_(n) {
@@ -300,6 +329,11 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
             }
         }
 
+        /**
+         * recover a forward root by reflecting the cached first octant
+         * @param index root index from 0 through max_index
+         * @return real and imaginary parts of exp(-2 pi i index / n)
+         */
         [[nodiscard]] inline Pair<F> forward(const size_t index) const noexcept {
             const size_t quarter = n_ / 4, half_n = n_ / 2;
             size_t k = index & (quarter - 1);

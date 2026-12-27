@@ -19,8 +19,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     namespace hn = hwy::HWY_NAMESPACE;
 
     /**
-     * layout between the first pass and width 4 only; for eight floats, a vector holds
-     * [four outputs of butterfly t | four outputs of t + distance]
+     * layout between the first and width-4 passes
+     * @note each eight-float vector holds the four outputs of butterflies t and t + distance
      */
     enum class Radix4Layout : size_t {
         kNatural = 1,
@@ -29,11 +29,11 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     };
 
     /**
-     * select the first-pass radix-4 layout for a compile-time even order
-     * @tparam order
-     * @tparam F
-     * @tparam InPtr
-     * @return radix-4 first-pass layout
+     * select the first-pass layout for a fixed radix-4 kernel
+     * @tparam order even CFFT order of at least 6
+     * @tparam F scalar type
+     * @tparam InPtr first-pass input type
+     * @return spacing between butterflies packed into one vector
      */
     template <size_t order, typename F, typename InPtr>
     [[nodiscard]] inline constexpr Radix4Layout fixed_radix4_layout() noexcept {
@@ -51,14 +51,14 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * perform a Stockham DIT radix-4 first pass and convert data from AoS/SoA to AoSoA
-     * @tparam is_forward
+     * convert interleaved or split input to AoSoA in the first radix-4 pass
+     * @tparam is_forward true for the forward transform
      * @tparam layout output layout consumed by the width-4 pass
-     * @tparam F
-     * @tparam Ptr
-     * @param in
-     * @param out_aosoa
-     * @param n
+     * @tparam F scalar type
+     * @tparam Ptr interleaved or split input view
+     * @param in complex input samples
+     * @param out_aosoa aligned buffer of 2 * n scalars
+     * @param n transform length in complex samples
      */
     template <bool is_forward, Radix4Layout layout, typename F, typename Ptr>
     inline void radix4_first_pass_fused_aosoa(Ptr in, F* HWY_RESTRICT out_aosoa, const size_t n) noexcept {
@@ -69,7 +69,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
         static constexpr bool paired = layout != Radix4Layout::kNatural;
         static_assert(layout != Radix4Layout::kPairedDistance2 || kUseLaneLocalAoS<F, Ptr>);
-        // AVX2 double restores natural order here by exchanging the middle stores
+        // exchange the middle stores to restore natural order for AVX2 doubles
         static constexpr bool swap_middle = kUseLaneLocalAoS<F, Ptr> && std::is_same_v<F, double>;
         static constexpr bool local_aos = swap_middle || layout == Radix4Layout::kPairedDistance2;
         static constexpr size_t out_offset1 = (swap_middle ? 4 : 2) * lanes;
@@ -140,12 +140,12 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * perform a forward Stockham DIT radix-4 first pass on aligned AoSoA input
+     * run the first forward radix-4 pass on a macro leaf
      * @tparam layout output layout consumed by the width-4 pass
-     * @tparam F
-     * @param in_aosoa
-     * @param out_aosoa
-     * @param n
+     * @tparam F scalar type
+     * @param in_aosoa aligned macro leaf in alternating real and imaginary vectors
+     * @param out_aosoa aligned buffer of 2 * n scalars
+     * @param n transform length in complex samples
      */
     template <Radix4Layout layout, typename F>
     inline void radix4_first_pass_aosoa(const F* HWY_RESTRICT in_aosoa, F* HWY_RESTRICT out_aosoa,
@@ -223,17 +223,17 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * perform a Stockham DIT radix-4 pass when width = 4, scattering paired halves back into natural AoSoA groups
+     * restore natural AoSoA order in the width-4 pass
      * @tparam layout input layout produced by the first pass
-     * @tparam F
-     * @param in_aosoa
-     * @param out_aosoa
-     * @param n
-     * @param w
+     * @tparam F scalar type
+     * @param in_aosoa aligned first-pass output in the selected layout
+     * @param out_aosoa aligned buffer of 2 * n scalars
+     * @param n transform length in complex samples
+     * @param w twiddles for the width-4 pass
      */
     template <Radix4Layout layout, typename F>
-    inline void radix4_width4_aosoa(const F* HWY_RESTRICT in_aosoa, F* HWY_RESTRICT out_aosoa,
-                                    const size_t n, const F* HWY_RESTRICT w) noexcept {
+    inline void radix4_width4_aosoa(const F* HWY_RESTRICT in_aosoa, F* HWY_RESTRICT out_aosoa, const size_t n,
+                                    const F* HWY_RESTRICT w) noexcept {
         in_aosoa = static_cast<const F*>(HWY_ASSUME_ALIGNED(in_aosoa, HWY_ALIGNMENT));
         out_aosoa = static_cast<F*>(HWY_ASSUME_ALIGNED(out_aosoa, HWY_ALIGNMENT));
 
@@ -384,18 +384,18 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * perform a Stockham DIT radix-4 pass when width >= 8
+     * run an intermediate radix-4 pass of width 8 or greater
      * @tparam split_output write contiguous real and imaginary planes for the paired RFFT last pass
-     * @tparam F
-     * @param in_aosoa
-     * @param out
-     * @param n
-     * @param width
-     * @param w
+     * @tparam F scalar type
+     * @param in_aosoa aligned output of the previous pass
+     * @param out aligned buffer for alternating vectors or two contiguous planes
+     * @param n transform length in complex samples
+     * @param width butterfly positions per arm
+     * @param w twiddles for this pass in vector blocks
      */
     template <bool split_output = false, typename F>
-    inline void radix4_aosoa(const F* HWY_RESTRICT in_aosoa, F* HWY_RESTRICT out,
-                             const size_t n, const size_t width, const F* HWY_RESTRICT w) noexcept {
+    inline void radix4_aosoa(const F* HWY_RESTRICT in_aosoa, F* HWY_RESTRICT out, const size_t n, const size_t width,
+                             const F* HWY_RESTRICT w) noexcept {
         in_aosoa = static_cast<const F*>(HWY_ASSUME_ALIGNED(in_aosoa, HWY_ALIGNMENT));
         out = static_cast<F*>(HWY_ASSUME_ALIGNED(out, HWY_ALIGNMENT));
 
@@ -481,20 +481,19 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * perform a Stockham DIT radix-4 last pass and convert data from AoSoA to AoS/SoA
-     * @tparam is_forward
-     * @tparam F
-     * @tparam Ptr
-     * @param in_aosoa
-     * @param out
-     * @param n
-     * @param width
-     * @param w
+     * convert AoSoA to interleaved or split output in the last radix-4 pass
+     * @tparam is_forward true for the forward transform
+     * @tparam F scalar type
+     * @tparam Ptr interleaved or split output view
+     * @param in_aosoa aligned output of the previous pass
+     * @param out complex samples in natural order
+     * @param n transform length in complex samples
+     * @param width number of positions per arm, equal to n / 4
+     * @param w twiddles for this pass in vector blocks
      */
     template <bool is_forward, typename F, typename Ptr>
-    inline void radix4_last_pass_fused_aosoa(const F* HWY_RESTRICT in_aosoa, Ptr out,
-                                             const size_t n, const size_t width,
-                                             const F* HWY_RESTRICT w) noexcept {
+    inline void radix4_last_pass_fused_aosoa(const F* HWY_RESTRICT in_aosoa, Ptr out, const size_t n,
+                                             const size_t width, const F* HWY_RESTRICT w) noexcept {
         in_aosoa = static_cast<const F*>(HWY_ASSUME_ALIGNED(in_aosoa, HWY_ALIGNMENT));
 
         static constexpr hn::ScalableTag<F> d;
@@ -563,14 +562,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             const auto s1_r = hn::Sub(r0, t2_r);
             const auto s1_i = hn::Sub(i0, t2_i);
 
-            TargetKernels::store_last_pass<is_forward>(d, out_shift,
-                                                       hn::Add(s0_r, s2_r), hn::Add(s0_i, s2_i));
-            TargetKernels::store_last_pass<is_forward>(d, out_shift.shift(out_offset2),
-                                                       hn::Sub(s0_r, s2_r), hn::Sub(s0_i, s2_i));
-            TargetKernels::store_last_pass<is_forward>(d, out_shift.shift(out_offset1),
-                                                       hn::Add(s1_r, s3_i), hn::Sub(s1_i, s3_r));
-            TargetKernels::store_last_pass<is_forward>(d, out_shift.shift(out_offset3),
-                                                       hn::Sub(s1_r, s3_i), hn::Add(s1_i, s3_r));
+            TargetKernels::store_last_pass<is_forward>(d, out_shift, hn::Add(s0_r, s2_r), hn::Add(s0_i, s2_i));
+            TargetKernels::store_last_pass<is_forward>(d, out_shift.shift(out_offset2), hn::Sub(s0_r, s2_r),
+                                                       hn::Sub(s0_i, s2_i));
+            TargetKernels::store_last_pass<is_forward>(d, out_shift.shift(out_offset1), hn::Add(s1_r, s3_i),
+                                                       hn::Sub(s1_i, s3_r));
+            TargetKernels::store_last_pass<is_forward>(d, out_shift.shift(out_offset3), hn::Sub(s1_r, s3_i),
+                                                       hn::Add(s1_i, s3_r));
         }
     }
 }

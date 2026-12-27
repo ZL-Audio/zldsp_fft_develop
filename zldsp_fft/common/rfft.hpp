@@ -24,11 +24,11 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     /**
      * write DC and Nyquist from packed CFFT bin zero
      * @tparam OutPtr complex spectrum or F* for squared magnitudes
-     * @tparam F
-     * @param out
+     * @tparam F scalar type
+     * @param out destination for bins 0 and m
      * @param m packed CFFT length
-     * @param r0
-     * @param i0
+     * @param r0 real part of packed bin zero
+     * @param i0 imaginary part of packed bin zero
      */
     template <typename OutPtr, typename F>
     HWY_INLINE void store_rfft_forward_endpoints(OutPtr out, const size_t m, const F r0, const F i0) noexcept {
@@ -45,13 +45,12 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
     /**
      * apply forward RFFT post-processing to one pair of mirrored SIMD blocks
-     * lane j pairs packed CFFT bins k + j and M - k - j with theta = pi * (k + j) / M
-     * for packed CFFT length M
-     * @tparam D
+     * @note lane j pairs bins k + j and M - k - j for packed CFFT length M and theta = pi * (k + j) / M
+     * @tparam D vector tag type
      * @tparam OutPtr complex spectrum or F* for squared magnitudes
-     * @tparam V
-     * @param d
-     * @param out
+     * @tparam V vector type
+     * @param d vector tag
+     * @param out destination for both blocks in ascending bin order
      * @param k first low bin
      * @param mirror lowest bin in the mirrored block
      * @param r1 real parts in ascending bin order
@@ -63,8 +62,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      */
     template <typename D, typename OutPtr, typename V>
     HWY_INLINE void ZLDSP_FFT_VECTORCALL store_rfft_forward_pair(D d, OutPtr out, const size_t k, const size_t mirror,
-                                                                const V r1, const V i1, const V r2, const V i2,
-                                                                const V wc, const V ws) noexcept {
+                                                                 const V r1, const V i1, const V r2, const V i2,
+                                                                 const V wc, const V ws) noexcept {
         const auto si = hn::Add(i1, i2);
         const auto dr = hn::Sub(r1, r2);
 
@@ -81,24 +80,21 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             hn::StoreU(TargetKernels::reverse_rfft_bins(d, mag2_mirror), d, out + mirror);
         } else {
             common::store_complex<true>(d, out.advance_complex(k), xr_k, xi_k);
-            common::store_complex<true>(d, out.advance_complex(mirror),
-                                        TargetKernels::reverse_rfft_bins(d, xr_mirror),
+            common::store_complex<true>(d, out.advance_complex(mirror), TargetKernels::reverse_rfft_bins(d, xr_mirror),
                                         TargetKernels::reverse_rfft_bins(d, xi_mirror));
         }
     }
 
     /**
-     * execute RFFT forward post-processing, with a given SIMD tag;
-     * pairs k with M - k for packed CFFT length M, reversing the high block around the arithmetic,
-     * while DC and Nyquist both come from packed bin zero
-     * @tparam D
-     * @tparam F
-     * @tparam OutPtr
-     * @param d
-     * @param in
-     * @param out
-     * @param cfft_order
-     * @param w
+     * unpack mirrored CFFT bins into an RFFT spectrum or squared magnitudes
+     * @tparam D vector tag type
+     * @tparam F scalar type
+     * @tparam OutPtr complex spectrum or F* for squared magnitudes
+     * @param d vector tag
+     * @param in split output of the packed forward CFFT
+     * @param out spectrum or squared magnitudes from DC through Nyquist
+     * @param cfft_order order of the packed CFFT
+     * @param w cosine and shifted sine weights in vector blocks
      */
     template <typename D, typename F, typename OutPtr>
     HWY_INLINE void execute_rfft_forward_post_internal(D d, SoAPtr<F> in, OutPtr out, const size_t cfft_order,
@@ -131,13 +127,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * execute RFFT forward post-processing
-     * @tparam F
-     * @tparam OutPtr
-     * @param in
-     * @param out
-     * @param cfft_order
-     * @param w
+     * dispatch forward post-processing at the weight table's vector width
+     * @tparam F scalar type
+     * @tparam OutPtr complex spectrum or F* for squared magnitudes
+     * @param in split output of the packed forward CFFT
+     * @param out spectrum or squared magnitudes from DC through Nyquist
+     * @param cfft_order order of the packed CFFT
+     * @param w cosine and shifted sine weights in vector blocks
      */
     template <typename F, typename OutPtr>
     HWY_INLINE void execute_rfft_forward_post(SoAPtr<F> in, OutPtr out, const size_t cfft_order,
@@ -148,18 +144,17 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * execute in-place RFFT forward post-processing, with a given SIMD tag
-     * @tparam D
-     * @tparam F
-     * @tparam Ptr
-     * @param d
-     * @param buffer cfft_size + 1 complex values, with disjoint planes for SoA
-     * @param cfft_order
-     * @param w
+     * expand the packed CFFT to an RFFT spectrum in place
+     * @tparam D vector tag type
+     * @tparam F scalar type
+     * @tparam Ptr writable interleaved or split view
+     * @param d vector tag
+     * @param buffer packed CFFT plus one extra bin, with disjoint planes for split data
+     * @param cfft_order order of the packed CFFT
+     * @param w cosine and shifted sine weights in vector blocks
      */
     template <typename D, typename F, typename Ptr>
-    HWY_INLINE void execute_rfft_forward_post_inplace_internal(D d, Ptr buffer,
-                                                               const size_t cfft_order,
+    HWY_INLINE void execute_rfft_forward_post_inplace_internal(D d, Ptr buffer, const size_t cfft_order,
                                                                const F* HWY_RESTRICT w) noexcept {
         const size_t cfft_size = static_cast<size_t>(1) << cfft_order;
         static constexpr size_t lanes = hn::MaxLanes(d);
@@ -189,12 +184,12 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * execute in-place RFFT forward post-processing through a single pointer wrapper
-     * @tparam F
-     * @tparam Ptr
-     * @param buffer
-     * @param cfft_order
-     * @param w
+     * dispatch in-place forward post-processing at the weight table's vector width
+     * @tparam F scalar type
+     * @tparam Ptr writable interleaved or split view
+     * @param buffer packed CFFT plus one extra bin, with disjoint planes for split data
+     * @param cfft_order order of the packed CFFT
+     * @param w cosine and shifted sine weights in vector blocks
      */
     template <typename F, typename Ptr>
     HWY_INLINE void execute_rfft_forward_post_inplace(Ptr buffer, const size_t cfft_order,
@@ -209,8 +204,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
     /**
      * load two adjacent values per row and transpose them into two SIMD columns
-     * @tparam F
-     * @tparam Address
+     * @tparam F scalar type
+     * @tparam Address row address callback type
      * @param address callable returning the first value's address for a given lane
      * @return one vector per column in the row order supplied by address
      */
@@ -221,7 +216,9 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         static_assert(lanes == 2 || lanes == 4 || lanes == 8);
 
         const hn::CappedTag<F, 2> d2;
-        const auto load = [&](const size_t lane) HWY_ATTR { return hn::LoadU(d2, address(lane)); };
+        const auto load = [&](const size_t lane) HWY_ATTR {
+            return hn::LoadU(d2, address(lane));
+        };
         if constexpr (lanes == 8) {
             // transpose rows 0..3 and 4..7 in parallel in the two AVX2 halves
             const hn::Half<decltype(d)> d4;
@@ -251,33 +248,30 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * transpose mirrored rows and write the forward RFFT spectrum directly
-     * for P rows and C columns, pair k = c*P + s with M - k = (C - 1 - c)*P + (P - s)
-     * where M = P*C and s runs from start + 1 through start + height
+     * transpose mirrored rows directly into the RFFT output
+     * @note bin c * P + s pairs with (C - 1 - c) * P + (P - s) for s from start + 1 through start + height
      * @tparam micro_order compile-time leaf order, or 0 to use runtime_columns
      * @tparam band_rows band height, or 0 to process all P rows in a single tile
-     * @tparam F
-     * @tparam OutPtr
+     * @tparam F scalar type
+     * @tparam OutPtr complex spectrum or F* for squared magnitudes
      * @param low padded rows supplying the low columns in increasing row order
      * @param high_rows padded rows supplying the high columns in decreasing row order
      * @param start global row offset of the low band
-     * @param out
+     * @param out spectrum or squared magnitudes from DC through Nyquist
      * @param runtime_columns number of bins C per leaf
      * @param rows total number of leaves P
      * @param w forward RFFT weights
      */
     template <size_t micro_order, size_t band_rows, typename F, typename OutPtr>
-    HWY_INLINE void transpose_rfft_rows(SoAPtr<const F> low, SoAPtr<const F> high_rows, const size_t start,
-                                        OutPtr out, const size_t runtime_columns, const size_t rows,
+    HWY_INLINE void transpose_rfft_rows(SoAPtr<const F> low, SoAPtr<const F> high_rows, const size_t start, OutPtr out,
+                                        const size_t runtime_columns, const size_t rows,
                                         const F* HWY_RESTRICT w) noexcept {
-        // use constant offsets between adjacent rows for fixed leaf orders
         static constexpr size_t padding = get_transpose_padding<F>();
         const size_t columns = micro_order == 0 ? runtime_columns : size_t{1} << micro_order;
         const size_t row_stride = columns + padding;
         HWY_DASSERT(columns == runtime_columns);
 
-        // keep the loop stride dynamic on NEON to avoid excessive prefetching by Apple Clang
-        // offsets within each SIMD group still use row_stride
+        // keep only the outer stride dynamic on NEON to limit prefetching by Apple Clang
         const size_t loop_stride = TargetKernels::kRuntimeTransposeStride ? runtime_columns + padding : row_stride;
 
         static constexpr hn::ScalableTag<F> d;
@@ -302,8 +296,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             for (size_t row = 0; row < height; row += lanes) {
                 const size_t row_offset = row * loop_stride;
                 const size_t mirror_offset = (height - 1) * row_stride - row_offset;
-                // wrap row P to row 0 of the next column only for a single tile
-                // paired bands already include the extra row
+                // wrap row P into the next column unless the band already includes the extra row
                 const size_t last_offset = single_tile && row + lanes == rows ? 1 : row_offset + lanes * row_stride;
                 const auto transpose = [&](const F* plane, const bool high) HWY_ATTR {
                     const auto address = [&](const size_t lane) HWY_ATTR {
@@ -331,8 +324,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                     const auto wc = hn::Load(d, w + w_offset);
                     const auto ws = hn::Load(d, w + w_offset + lanes);
                     // the two high columns mirror the low columns in reverse order
-                    store_rfft_forward_pair(d, out, k, m - k - lanes + 1, low_r[j], low_i[j],
-                                            high_r[1 - j], high_i[1 - j], wc, ws);
+                    store_rfft_forward_pair(d, out, k, m - k - lanes + 1, low_r[j], low_i[j], high_r[1 - j],
+                                            high_i[1 - j], wc, ws);
                 }
             }
         }
@@ -341,19 +334,19 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     /**
      * transpose a complete hybrid tile and use row zero for DC and Nyquist
      * @tparam micro_order compile-time leaf order, or 0 for runtime dispatch
-     * @tparam F
-     * @tparam OutPtr
-     * @param real
-     * @param imag
-     * @param out
+     * @tparam F scalar type
+     * @tparam OutPtr complex spectrum or F* for squared magnitudes
+     * @param real first real row after padding
+     * @param imag first imaginary row after padding
+     * @param out spectrum or squared magnitudes from DC through Nyquist
      * @param runtime_columns number of bins per leaf
      * @param rows number of leaves in the tile
      * @param w forward RFFT weights
      */
     template <size_t micro_order, typename F, typename OutPtr>
-    HWY_NOINLINE void transpose_rfft_single_tile(const F* HWY_RESTRICT real, const F* HWY_RESTRICT imag,
-                                                OutPtr out, const size_t runtime_columns, const size_t rows,
-                                                const F* HWY_RESTRICT w) noexcept {
+    HWY_NOINLINE void transpose_rfft_single_tile(const F* HWY_RESTRICT real, const F* HWY_RESTRICT imag, OutPtr out,
+                                                 const size_t runtime_columns, const size_t rows,
+                                                 const F* HWY_RESTRICT w) noexcept {
         const SoAPtr<const F> tile{real, imag};
         transpose_rfft_rows<micro_order, 0>(tile, tile, 0, out, runtime_columns, rows, w);
     }
@@ -361,35 +354,34 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     /**
      * transpose one band of low bins and the matching high bins from the opposite band
      * @tparam micro_order compile-time leaf order, or 0 for runtime dispatch
-     * @tparam F
-     * @tparam OutPtr
+     * @tparam F scalar type
+     * @tparam OutPtr complex spectrum or F* for squared magnitudes
      * @param low band supplying local rows 1 through kRFFTBandRows
      * @param high band supplying local rows kRFFTBandRows - 1 through 0
      * @param start global row offset of the low band
-     * @param out
+     * @param out spectrum or squared magnitudes from DC through Nyquist
      * @param runtime_columns number of bins per leaf
      * @param rows total number of leaves across all bands
      * @param w forward RFFT weights
      */
     template <size_t micro_order, typename F, typename OutPtr>
-    HWY_NOINLINE void transpose_rfft_band(SoAPtr<F> low, SoAPtr<F> high, const size_t start,
-                                         OutPtr out, const size_t runtime_columns, const size_t rows,
-                                         const F* HWY_RESTRICT w) noexcept {
-        transpose_rfft_rows<micro_order, kRFFTBandRows>({low.real, low.imag}, {high.real, high.imag}, start,
-                                                        out, runtime_columns, rows, w);
+    HWY_NOINLINE void transpose_rfft_band(SoAPtr<F> low, SoAPtr<F> high, const size_t start, OutPtr out,
+                                          const size_t runtime_columns, const size_t rows,
+                                          const F* HWY_RESTRICT w) noexcept {
+        transpose_rfft_rows<micro_order, kRFFTBandRows>({low.real, low.imag}, {high.real, high.imag}, start, out,
+                                                        runtime_columns, rows, w);
     }
 
     /**
-     * execute RFFT backward pre-processing, with a given SIMD tag;
-     * reconstructs the packed CFFT input in split planes for both public spectrum layouts
-     * @tparam D
-     * @tparam F
-     * @tparam InPtr
-     * @param d
-     * @param in
-     * @param out
-     * @param cfft_order
-     * @param w
+     * reconstruct the packed CFFT input from mirrored RFFT bins
+     * @tparam D vector tag type
+     * @tparam F scalar type
+     * @tparam InPtr interleaved or split spectrum view
+     * @param d vector tag
+     * @param in spectrum from DC through Nyquist
+     * @param out split input for the packed backward CFFT
+     * @param cfft_order order of the packed CFFT
+     * @param w cosine and shifted sine weights in vector blocks
      */
     template <typename D, typename F, typename InPtr>
     HWY_INLINE void execute_rfft_backward_pre_internal(D d, InPtr in, SoAPtr<F> out, const size_t cfft_order,
@@ -411,12 +403,10 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             const size_t k = b * lanes + 1;
 
             hn::Vec<decltype(d)> r1, i1;
-            common::load_complex<true>(d, in.advance_complex(k),
-                                       r1, i1);
+            common::load_complex<true>(d, in.advance_complex(k), r1, i1);
 
             hn::Vec<decltype(d)> r2_raw, i2_raw;
-            common::load_complex<true>(d, in.advance_complex(cfft_size - k - lanes + 1),
-                                       r2_raw, i2_raw);
+            common::load_complex<true>(d, in.advance_complex(cfft_size - k - lanes + 1), r2_raw, i2_raw);
 
             const auto r2 = TargetKernels::reverse_rfft_bins(d, r2_raw);
             const auto i2 = TargetKernels::reverse_rfft_bins(d, i2_raw);
@@ -449,13 +439,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * execute RFFT backward pre-processing
-     * @tparam F
-     * @tparam InPtr
-     * @param in
-     * @param out
-     * @param cfft_order
-     * @param w
+     * dispatch backward pre-processing at the weight table's vector width
+     * @tparam F scalar type
+     * @tparam InPtr interleaved or split spectrum view
+     * @param in spectrum from DC through Nyquist
+     * @param out split input for the packed backward CFFT
+     * @param cfft_order order of the packed CFFT
+     * @param w cosine and shifted sine weights in vector blocks
      */
     template <typename F, typename InPtr>
     HWY_INLINE void execute_rfft_backward_pre(InPtr in, SoAPtr<F> out, const size_t cfft_order,
@@ -466,17 +456,16 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * execute fused RFFT forward post-processing, spectral multiplication, and backward pre-processing,
-     * with a given SIMD tag, so only the packed CFFT data needs scratch
-     * @tparam D
-     * @tparam F
-     * @tparam SpectrumPtr
-     * @param d
-     * @param in
-     * @param spectrum
-     * @param out
-     * @param cfft_order
-     * @param w
+     * multiply mirrored bins while converting between the two packed CFFTs
+     * @tparam D vector tag type
+     * @tparam F scalar type
+     * @tparam SpectrumPtr interleaved, split or real spectrum view
+     * @param d vector tag
+     * @param in split output of the packed forward CFFT
+     * @param spectrum filter gains from DC through Nyquist
+     * @param out split input for the packed backward CFFT
+     * @param cfft_order order of the packed CFFT
+     * @param w cosine and shifted sine weights in vector blocks
      */
     template <typename D, typename F, typename SpectrumPtr>
     HWY_INLINE void execute_rfft_convolve_internal(D d, std::array<const F*, 2> in, SpectrumPtr spectrum,
@@ -551,19 +540,18 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * execute fused RFFT forward post-processing, spectral multiplication, and backward pre-processing
-     * @tparam F
-     * @tparam SpectrumPtr
-     * @param in
-     * @param spectrum
-     * @param out
-     * @param cfft_order
-     * @param w
+     * dispatch fused convolution at the weight table's vector width
+     * @tparam F scalar type
+     * @tparam SpectrumPtr interleaved, split or real spectrum view
+     * @param in split output of the packed forward CFFT
+     * @param spectrum filter gains from DC through Nyquist
+     * @param out split input for the packed backward CFFT
+     * @param cfft_order order of the packed CFFT
+     * @param w cosine and shifted sine weights in vector blocks
      */
     template <typename F, typename SpectrumPtr>
-    HWY_INLINE void execute_rfft_convolve(std::array<const F*, 2> in, SpectrumPtr spectrum,
-                                          std::array<F*, 2> out, const size_t cfft_order,
-                                          const F* HWY_RESTRICT w) noexcept {
+    HWY_INLINE void execute_rfft_convolve(std::array<const F*, 2> in, SpectrumPtr spectrum, std::array<F*, 2> out,
+                                          const size_t cfft_order, const F* HWY_RESTRICT w) noexcept {
         dispatch_rfft_tag<F>(cfft_order, [&](auto d) HWY_ATTR {
             execute_rfft_convolve_internal(d, in, spectrum, out, cfft_order, w);
         });

@@ -14,15 +14,15 @@ HWY_BEFORE_NAMESPACE();
 
 namespace zldsp::fft::HWY_NAMESPACE::common {
     /**
-     * execute CFFT
-     * @tparam is_forward
-     * @tparam F
-     * @tparam InPtr
-     * @tparam OutPtr
-     * @param state
-     * @param in
-     * @param out
-     * @param scratch aligned scratch of at least state.scratch_size elements (may be null when state.scratch_size == 0)
+     * dispatch the CFFT to the Stockham or hybrid path
+     * @tparam is_forward true for the forward transform
+     * @tparam F scalar type
+     * @tparam InPtr interleaved or split input view
+     * @tparam OutPtr interleaved or split output view
+     * @param state read-only CFFT plan
+     * @param in input view of state.cfft_size complex values
+     * @param out output view of state.cfft_size complex values
+     * @param scratch aligned workspace of state.scratch_size or more elements, nullable for size zero
      */
     template <bool is_forward, typename F, typename InPtr, typename OutPtr>
     HWY_INLINE void execute_cfft(const CFFTState<F>& state, InPtr in, OutPtr out, F* scratch) noexcept {

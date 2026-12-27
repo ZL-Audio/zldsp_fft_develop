@@ -28,8 +28,8 @@ HWY_BEFORE_NAMESPACE();
 
 namespace zldsp::fft::HWY_NAMESPACE::common {
     /**
-     * get data-cache line size
-     * @return data-cache line size in bytes
+     * get the data cache line size
+     * @return line size in bytes, defaulting to 64
      */
     [[nodiscard]] inline size_t get_cache_line_size() {
         size_t line_size = 64;
@@ -62,8 +62,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * get L1 data-cache size
-     * @return size in bytes
+     * get the L1 data cache size
+     * @return size in bytes, defaulting to 32 KiB
      */
     [[nodiscard]] inline size_t get_l1d_cache_size() {
         size_t l1d_size = 32768;
@@ -96,8 +96,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * get L2 cache size
-     * @return size in bytes
+     * get the L2 cache size
+     * @return size in bytes, defaulting to 256 KiB
      */
     [[nodiscard]] inline size_t get_l2_cache_size() {
         size_t l2_size = 262144;
@@ -130,9 +130,9 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * get cache-dependent order thresholds for the hybrid algorithm
-     * @tparam F
-     * @return {maximum order that can stay in L1 data cache, heuristic switching order for hybrid algorithm}
+     * choose the hybrid CFFT thresholds from the L1 data cache size
+     * @tparam F scalar type
+     * @return maximum leaf order followed by the first hybrid order
      */
     template <typename F>
     [[nodiscard]] inline std::pair<size_t, size_t> get_hybrid_order_thresholds() {

@@ -19,7 +19,10 @@
 HWY_BEFORE_NAMESPACE();
 
 namespace zldsp::fft::HWY_NAMESPACE::common {
-    // the paired RFFT last pass takes two contiguous planes and the remaining radix-4 weights
+    /**
+     * two contiguous component planes and the twiddles for the paired RFFT last pass
+     * @tparam F scalar type
+     */
     template <typename F>
     struct StockhamRFFTInput {
         const F* data;
@@ -27,16 +30,16 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     };
 
     /**
-     * execute the remaining compile-time Stockham radix-4 passes through the fused last pass
-     * @tparam n
-     * @tparam width
-     * @tparam is_forward
-     * @tparam F
-     * @tparam OutPtr
-     * @param current_in
-     * @param current_out
-     * @param out
-     * @param w
+     * finish the radix-4 passes or stop one pass early for a paired RFFT
+     * @tparam n transform length in complex samples
+     * @tparam width butterfly positions per arm in the next pass
+     * @tparam is_forward true for the forward transform
+     * @tparam F scalar type
+     * @tparam OutPtr output view or pointer to StockhamRFFTInput
+     * @param current_in buffer read by the next pass
+     * @param current_out alternate buffer for intermediate results
+     * @param out final output or inputs for the paired last pass
+     * @param w twiddles starting at the next pass
      */
     template <size_t n, size_t width, bool is_forward, typename F, typename OutPtr>
     HWY_INLINE void execute_stockham_fixed_tail(F* current_in, F* current_out, OutPtr out,
@@ -57,20 +60,19 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * execute compile-time Stockham CFFT for orders >= 6
-     * @tparam order
-     * @tparam is_forward
-     * @tparam F
-     * @tparam InPtr
-     * @tparam OutPtr
-     * @param in
-     * @param out
-     * @param workspace
-     * @param w
+     * run a fixed-order Stockham CFFT starting in the second workspace buffer
+     * @tparam order fixed CFFT order, at least 6
+     * @tparam is_forward true for the forward transform
+     * @tparam F scalar type
+     * @tparam InPtr interleaved or split input view
+     * @tparam OutPtr output view or pointer to StockhamRFFTInput
+     * @param in complex input samples
+     * @param out final output or inputs for the paired last pass
+     * @param workspace two aligned buffers of 2 * get_cfft_stride(n) scalars each
+     * @param w twiddles in Stockham pass order
      */
     template <size_t order, bool is_forward, typename F, typename InPtr, typename OutPtr>
-    HWY_INLINE void execute_stockham_cfft_fixed(InPtr in, OutPtr out, F* workspace,
-                                                const F* HWY_RESTRICT w) noexcept {
+    HWY_INLINE void execute_stockham_cfft_fixed(InPtr in, OutPtr out, F* workspace, const F* HWY_RESTRICT w) noexcept {
         static_assert(order >= 6);
         static constexpr size_t n = static_cast<size_t>(1) << order;
         static constexpr size_t stride = get_cfft_stride<F>(n);
@@ -82,24 +84,22 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             constexpr auto layout = fixed_radix4_layout<order, F, InPtr>();
             common::radix4_first_pass_fused_aosoa<is_forward, layout>(in, buffer1, n);
             common::radix4_width4_aosoa<layout>(buffer1, buffer0, n, w);
-            execute_stockham_fixed_tail<n, 16, is_forward>(buffer0, buffer1, out,
-                                                           w + stockham_w_stride<F>(4));
+            execute_stockham_fixed_tail<n, 16, is_forward>(buffer0, buffer1, out, w + stockham_w_stride<F>(4));
         } else {
             common::radix8_first_pass_fused_aosoa<is_forward>(in, buffer1, n);
             common::radix4_aosoa(buffer1, buffer0, n, 8, w);
-            execute_stockham_fixed_tail<n, 32, is_forward>(buffer0, buffer1, out,
-                                                           w + stockham_w_stride<F>(8));
+            execute_stockham_fixed_tail<n, 32, is_forward>(buffer0, buffer1, out, w + stockham_w_stride<F>(8));
         }
     }
 
     /**
-     * execute compile-time forward Stockham micro CFFT on an AoSoA macro leaf
-     * @tparam order
-     * @tparam F
-     * @param state
-     * @param macro_leaf
-     * @param out
-     * @param micro_workspace
+     * run a fixed-order forward CFFT on one macro leaf
+     * @tparam order fixed leaf order, at least 6
+     * @tparam F scalar type
+     * @param state plan supplying the leaf order and twiddles
+     * @param macro_leaf aligned AoSoA input reused as scratch from the second pass
+     * @param out split output row in the transpose tile
+     * @param micro_workspace aligned buffer shared by successive leaves
      */
     template <size_t order, typename F>
     HWY_INLINE void execute_stockham_micro_fixed(const CFFTState<F>& state, F* HWY_RESTRICT macro_leaf, SoAPtr<F> out,
@@ -112,27 +112,25 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             constexpr auto layout = fixed_radix4_layout<order, F, const F*>();
             common::radix4_first_pass_aosoa<layout>(macro_leaf, micro_workspace, n);
             common::radix4_width4_aosoa<layout>(micro_workspace, macro_leaf, n, w);
-            execute_stockham_fixed_tail<n, 16, true>(macro_leaf, micro_workspace, out,
-                                                     w + stockham_w_stride<F>(4));
+            execute_stockham_fixed_tail<n, 16, true>(macro_leaf, micro_workspace, out, w + stockham_w_stride<F>(4));
         } else {
             common::radix8_first_pass_aosoa(macro_leaf, micro_workspace, n);
             common::radix4_aosoa(micro_workspace, macro_leaf, n, 8, w);
-            execute_stockham_fixed_tail<n, 32, true>(macro_leaf, micro_workspace, out,
-                                                     w + stockham_w_stride<F>(8));
+            execute_stockham_fixed_tail<n, 32, true>(macro_leaf, micro_workspace, out, w + stockham_w_stride<F>(8));
         }
     }
 
     /**
-     * execute runtime-order forward Stockham micro CFFT on an AoSoA macro leaf
-     * @tparam F
-     * @param state
-     * @param macro_leaf
-     * @param out
-     * @param micro_workspace
+     * run a forward CFFT on a macro leaf of runtime order
+     * @tparam F scalar type
+     * @param state plan supplying the leaf order and twiddles
+     * @param macro_leaf aligned AoSoA input reused as scratch from the second pass
+     * @param out split output row in the transpose tile
+     * @param micro_workspace aligned buffer shared by successive leaves
      */
     template <typename F>
-    HWY_INLINE void execute_stockham_micro_generic(const CFFTState<F>& state, F* HWY_RESTRICT macro_leaf,
-                                                   SoAPtr<F> out, F* HWY_RESTRICT micro_workspace) noexcept {
+    HWY_INLINE void execute_stockham_micro_generic(const CFFTState<F>& state, F* HWY_RESTRICT macro_leaf, SoAPtr<F> out,
+                                                   F* HWY_RESTRICT micro_workspace) noexcept {
         const size_t n = size_t{1} << state.micro_order;
         const F* HWY_RESTRICT w = state.micro_w.get();
         size_t width = stockham_first_radix(state.micro_order);
@@ -145,7 +143,6 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             common::radix4_aosoa(micro_workspace, macro_leaf, n, width, w);
         }
 
-        // the second pass overwrites the consumed leaf; reuse it as one of the two buffers
         F* current_in = macro_leaf;
         F* current_out = micro_workspace;
         w += stockham_w_stride<F>(width);
@@ -160,15 +157,16 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * execute Stockham CFFT; RFFT can reuse a workspace half as input or output depending on pass parity
-     * @tparam is_forward
-     * @tparam F
-     * @tparam InPtr
-     * @tparam OutPtr
-     * @param state
-     * @param in
-     * @param out
-     * @param workspace
+     * dispatch a small kernel or run a Stockham CFFT
+     * @note the RFFT can reuse a workspace half for input or output according to pass parity
+     * @tparam is_forward true for the forward transform
+     * @tparam F scalar type
+     * @tparam InPtr interleaved or split input view
+     * @tparam OutPtr interleaved or split output view
+     * @param state plan without macro stages
+     * @param in complex input samples
+     * @param out complex output samples
+     * @param workspace two aligned Stockham buffers, unused for orders below 6
      */
     template <bool is_forward, typename F, typename InPtr, typename OutPtr>
     HWY_INLINE void execute_stockham_cfft(const CFFTState<F>& state, InPtr in, OutPtr out, F* workspace) noexcept {

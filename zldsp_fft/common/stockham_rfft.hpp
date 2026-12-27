@@ -25,15 +25,27 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     template <typename F>
     inline constexpr size_t kFirstPairedStockhamOrder = std::is_same_v<F, float> ? 10 : 9;
 
+    /**
+     * select the paired pass within two orders of the hybrid threshold
+     * @tparam F scalar type
+     * @param order packed CFFT order
+     * @param hybrid_order first hybrid CFFT order
+     * @return true for supported orders immediately below the threshold
+     */
     template <typename F>
     [[nodiscard]] inline constexpr bool use_paired_stockham_rfft(const size_t order,
                                                                  const size_t hybrid_order) noexcept {
         constexpr size_t first = kFirstPairedStockhamOrder<F>;
-        return TargetKernels::kPairedStockhamRFFT && order >= first && order <= first + 4 &&
-            order < hybrid_order && order + 2 >= hybrid_order;
+        return TargetKernels::kPairedStockhamRFFT && order >= first && order <= first + 4 && order < hybrid_order &&
+            order + 2 >= hybrid_order;
     }
 
-    // three aligned scratch positions, one step apart and distinct modulo the radix-4 arm length
+    /**
+     * choose three distinct scratch positions modulo the radix-4 arm length
+     * @tparam F scalar type
+     * @param m packed CFFT length
+     * @return distance between positions in scalar elements
+     */
     template <typename F>
     [[nodiscard]] inline constexpr size_t paired_stockham_step(const size_t m) noexcept {
         return std::min<size_t>(m / 16, 1024 / sizeof(F));
@@ -41,11 +53,11 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
     /**
      * separate both SoA output planes from the input streams of the paired pass
-     * @tparam F
+     * @tparam F scalar type
      * @param scratch original workspace base
      * @param out disjoint output planes
      * @param m packed CFFT length
-     * @param input_offset start of the penultimate pass output within scratch
+     * @param input_offset scalar offset of the penultimate pass output in scratch
      * @return shifted workspace base for all Stockham passes
      */
     template <typename F>
@@ -72,10 +84,10 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     /**
      * run through the penultimate Stockham pass, shared by all forward RFFT outputs
      * @tparam order packed CFFT order
-     * @tparam F
-     * @param in
-     * @param scratch
-     * @param w Stockham weights
+     * @tparam F scalar type
+     * @param in real input packed as adjacent sample pairs
+     * @param scratch two aligned Stockham buffers
+     * @param w twiddles in Stockham pass order
      * @return split input and twiddles for the final radix-4 pass
      */
     template <size_t order, typename F>
@@ -87,12 +99,12 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
     /**
      * fuse two mirrored radix-4 butterflies with forward RFFT post-processing
-     * for M = 4Q, packed bin jQ + k pairs with (3 - j)Q + (Q - k)
+     * @note for M = 4Q, packed bin jQ + k pairs with (3 - j)Q + (Q - k)
      * @tparam order packed CFFT order
-     * @tparam F
+     * @tparam F scalar type
      * @tparam OutPtr complex spectrum or F* for squared magnitudes
      * @param in four length-Q subtransforms in two planes of M scalars, plus the final twiddles
-     * @param out
+     * @param out spectrum or squared magnitudes from DC through Nyquist
      * @param w ordinary RFFT weights followed by the paired weights
      */
     template <size_t order, typename F, typename OutPtr>
@@ -105,7 +117,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         const F* HWY_RESTRICT real = in.data;
         const F* HWY_RESTRICT imag = real + m;
 
-        // k = 0 has unit twiddles and supplies DC, Nyquist and the three other multiples of Q
+        // unit twiddles at k = 0 give DC, Nyquist and the three other multiples of Q
         {
             F r[] = {real[0], real[q], real[2 * q], real[3 * q]};
             F i[] = {imag[0], imag[q], imag[2 * q], imag[3 * q]};
@@ -119,10 +131,9 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 HWY_UNROLL(2)
                 for (size_t j = 1; j <= 2; ++j) {
                     const size_t offset = rfft_weight_offset(j * q, lanes);
-                    store_rfft_forward_pair(ds, dst, j * stride, (4 - j) * stride,
-                                            hn::Set(ds, r[j]), hn::Set(ds, i[j]),
-                                            hn::Set(ds, r[4 - j]), hn::Set(ds, i[4 - j]),
-                                            hn::Set(ds, w[offset]), hn::Set(ds, w[offset + lanes]));
+                    store_rfft_forward_pair(ds, dst, j * stride, (4 - j) * stride, hn::Set(ds, r[j]), hn::Set(ds, i[j]),
+                                            hn::Set(ds, r[4 - j]), hn::Set(ds, i[4 - j]), hn::Set(ds, w[offset]),
+                                            hn::Set(ds, w[offset + lanes]));
                 }
             };
             if constexpr (std::is_same_v<OutPtr, F*>) {
@@ -161,7 +172,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                     if constexpr (high) {
                         return Bin{hn::NegMulAdd(i, wi, hn::Mul(r, wr)), hn::MulAdd(i, wr, hn::Mul(r, wi))};
                     } else {
-                        // W^(ak) = (-i)^a conj(W^(a(Q-k))). Preserve the rounded CFFT products.
+                        // use W^(ak) = (-i)^a conj(W^(a(Q-k))) to preserve the rounded CFFT products
                         const auto tr = hn::MulAdd(i, wi, hn::Mul(r, wr));
                         const auto ti = hn::NegMulAdd(i, wr, hn::Mul(r, wi));
                         if (arm == 1) {
@@ -183,16 +194,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 const Bin s0{hn::Add(r0, t2.r), hn::Add(i0, t2.i)};
                 const Bin s1{hn::Sub(r0, t2.r), hn::Sub(i0, t2.i)};
                 return std::array{
-                    Bin{hn::Add(s0.r, s2.r), hn::Add(s0.i, s2.i)},
-                    Bin{hn::Add(s1.r, s3.i), hn::Sub(s1.i, s3.r)},
-                    Bin{hn::Sub(s0.r, s2.r), hn::Sub(s0.i, s2.i)},
-                    Bin{hn::Sub(s1.r, s3.i), hn::Add(s1.i, s3.r)}
-                };
+                    Bin{hn::Add(s0.r, s2.r), hn::Add(s0.i, s2.i)}, Bin{hn::Add(s1.r, s3.i), hn::Sub(s1.i, s3.r)},
+                    Bin{hn::Sub(s0.r, s2.r), hn::Sub(s0.i, s2.i)}, Bin{hn::Sub(s1.r, s3.i), hn::Add(s1.i, s3.r)}};
             };
 
             const auto low = butterfly.template operator()<false>();
             const auto high = butterfly.template operator()<true>();
-            // both blocks contain Q/2 and compute the same values for its bins
+            // both blocks contain Q / 2 and compute the same values for its bins
             HWY_UNROLL(4)
             for (size_t j = 0; j < 4; ++j) {
                 // delay the last two weight loads to avoid spilling vectors for interleaved stores
@@ -202,20 +210,19 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                     }
                 }
                 const F* weights = packed + 8 * (k - 1) + 2 * j * lanes;
-                store_rfft_forward_pair(d, out, (3 - j) * q + mirror, j * q + k,
-                                        high[3 - j].r, high[3 - j].i, low[j].r, low[j].i,
-                                        hn::Load(d, weights), hn::Load(d, weights + lanes));
+                store_rfft_forward_pair(d, out, (3 - j) * q + mirror, j * q + k, high[3 - j].r, high[3 - j].i, low[j].r,
+                                        low[j].i, hn::Load(d, weights), hn::Load(d, weights + lanes));
             }
         }
     }
 
     /**
      * run the paired Stockham forward RFFT
-     * @tparam F
-     * @tparam OutPtr
+     * @tparam F scalar type
+     * @tparam OutPtr complex spectrum or F* for squared magnitudes
      * @param state packed CFFT plan
      * @param in real input, consumed by the prefix before any output stores
-     * @param out AoS or SoA spectrum or squared magnitudes
+     * @param out spectrum or squared magnitudes from DC through Nyquist
      * @param scratch two Stockham buffers plus space to adjust their placement
      * @param w ordinary and paired RFFT weights
      */
@@ -223,7 +230,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     HWY_INLINE void execute_stockham_rfft(const CFFTState<F>& state, const F* in, OutPtr out, F* scratch,
                                           const F* w) noexcept {
         if constexpr (std::is_same_v<OutPtr, SoAPtr<F>>) {
-            // the first pass writes buffer 1, so the penultimate pass writes it for even pass counts
+            // the penultimate pass writes buffer 1 for even pass counts
             const size_t offset = stockham_num_passes(state.cfft_order) % 2 == 0 ? 2 * state.micro_stride : 0;
             scratch = paired_stockham_workspace(scratch, out, state.cfft_size, offset);
         }
