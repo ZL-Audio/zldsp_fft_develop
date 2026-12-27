@@ -24,6 +24,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         static constexpr bool kStreamRadix8 = true;
         static constexpr bool kPairedRadix4Layout = kAVX2;
         static constexpr bool kLaneLocalAoS = kAVX2;
+        static constexpr bool kFixedHybridTranspose = kAVX2;
 
         // unpack each 128-bit half independently and restore natural order in the following stores
         template <bool is_forward, typename D, typename Ptr, typename V>

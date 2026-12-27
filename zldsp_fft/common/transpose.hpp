@@ -150,6 +150,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     /**
      * transpose one hybrid micro-FFT tile into the output buffer; tile [row, col] maps to
      * output bin col * num_micro_ffts + tile_row_begin + row
+     * on AVX2 the no-inline boundary moves to transpose_hybrid_tile_forward so the row stride can fold
      * @tparam is_forward
      * @tparam F
      * @tparam OutPtr
@@ -163,11 +164,16 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * @param num_tile_rows
      */
     template <bool is_forward, typename F, typename OutPtr>
-    HWY_NOINLINE void transpose_hybrid_tile(const CFFTState<F>& state,
-                                            const F* HWY_RESTRICT transpose_tile_r,
-                                            const F* HWY_RESTRICT transpose_tile_i, OutPtr out,
-                                            const size_t micro_fft_size, const size_t micro_fft_size_padded,
-                                            const size_t tile_row_begin, const size_t num_tile_rows) noexcept {
+#if HWY_TARGET == HWY_AVX2
+    HWY_INLINE
+#else
+    HWY_NOINLINE
+#endif
+    void transpose_hybrid_tile(const CFFTState<F>& state,
+                               const F* HWY_RESTRICT transpose_tile_r,
+                               const F* HWY_RESTRICT transpose_tile_i, OutPtr out,
+                               const size_t micro_fft_size, const size_t micro_fft_size_padded,
+                               const size_t tile_row_begin, const size_t num_tile_rows) noexcept {
         static constexpr hn::ScalableTag<F> d;
         static constexpr size_t lanes = hn::MaxLanes(d);
         static constexpr bool is_soa = std::is_same_v<OutPtr, SoAPtr<F>>;
@@ -211,6 +217,17 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 }
             }
         }
+    }
+
+    // keep the padded input stride constant across the AVX2 call, leaving the output stride dynamic
+    template <size_t micro_order, typename F, typename OutPtr>
+    HWY_NOINLINE void transpose_hybrid_tile_forward(const CFFTState<F>& state,
+                                                    const F* HWY_RESTRICT real, const F* HWY_RESTRICT imag,
+                                                    OutPtr out, const size_t runtime_size, const size_t runtime_stride,
+                                                    const size_t tile_row_begin, const size_t num_tile_rows) noexcept {
+        const size_t columns = micro_order == 0 ? runtime_size : size_t{1} << micro_order;
+        const size_t stride = micro_order == 0 ? runtime_stride : columns + get_transpose_padding<F>();
+        transpose_hybrid_tile<true>(state, real, imag, out, columns, stride, tile_row_begin, num_tile_rows);
     }
 }
 

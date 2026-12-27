@@ -116,8 +116,18 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
             if constexpr (!std::is_same_v<OutPtr, F*>) {
                 if (!is_forward || rfft_w == nullptr) {
-                    transpose_hybrid_tile<is_forward>(state, tile.real, tile.imag, out, micro_fft_size,
-                                                      micro_fft_size_padded, tile_row_begin, num_tile_rows);
+                    if constexpr (TargetKernels::kFixedHybridTranspose) {
+                        // float SoA already addresses each plane in a separate loop
+                        static constexpr bool split_float = std::is_same_v<F, float> &&
+                                                            std::is_same_v<OutPtr, SoAPtr<F>>;
+                        // exchange planes for inverse so each order needs only the forward transpose
+                        transpose_hybrid_tile_forward<split_float ? 0 : micro_order>(
+                            state, is_forward ? tile.real : tile.imag, is_forward ? tile.imag : tile.real, out,
+                            micro_fft_size, micro_fft_size_padded, tile_row_begin, num_tile_rows);
+                    } else {
+                        transpose_hybrid_tile<is_forward>(state, tile.real, tile.imag, out, micro_fft_size,
+                                                          micro_fft_size_padded, tile_row_begin, num_tile_rows);
+                    }
                     continue;
                 }
             }
