@@ -40,16 +40,17 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * @param state
      * @param scratch macro leaves in physical DIF order
      * @param micro_workspace scratch shared by successive micro CFFTs
-     * @param columns number of complex bins per leaf
+     * @param runtime_columns number of complex bins per leaf for runtime dispatch
      * @param output_row global row in natural output order
      * @param first_shifted_row first row that needs a one-bin rotation
      * @param dest start of the row after its leading padding
      */
     template <size_t micro_order, typename F>
-    HWY_INLINE void execute_hybrid_leaf(const CFFTState<F>& state, F* HWY_RESTRICT scratch,
-                                        F* HWY_RESTRICT micro_workspace, const size_t columns,
-                                        const size_t output_row, const size_t first_shifted_row,
-                                        SoAPtr<F> dest) noexcept {
+    HWY_NOINLINE void execute_hybrid_leaf(const CFFTState<F>& state, F* HWY_RESTRICT scratch,
+                                          F* HWY_RESTRICT micro_workspace, const size_t runtime_columns,
+                                          const size_t output_row, const size_t first_shifted_row,
+                                          SoAPtr<F> dest) noexcept {
+        const size_t columns = micro_order == 0 ? runtime_columns : size_t{1} << micro_order;
         const size_t macro_leaf_index = state.radix4_digit_reversal[output_row];
         F* HWY_RESTRICT macro_leaf = scratch + 2 * macro_leaf_index * columns;
 
