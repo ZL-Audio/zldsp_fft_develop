@@ -70,7 +70,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * run through the penultimate Stockham pass, shared by AoS and SoA forward RFFTs
+     * run through the penultimate Stockham pass, shared by all forward RFFT outputs
      * @tparam order packed CFFT order
      * @tparam F
      * @param in
@@ -90,7 +90,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * for M = 4Q, packed bin jQ + k pairs with (3 - j)Q + (Q - k)
      * @tparam order packed CFFT order
      * @tparam F
-     * @tparam OutPtr
+     * @tparam OutPtr complex spectrum or F* for squared magnitudes
      * @param in four length-Q subtransforms in two planes of M scalars, plus the final twiddles
      * @param out
      * @param w ordinary RFFT weights followed by the paired weights
@@ -115,16 +115,25 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
             // use the same arithmetic for the Q, 3Q pair and the shared center at 2Q
             const hn::CappedTag<F, 1> ds;
-            HWY_UNROLL(2)
-            for (size_t j = 1; j <= 2; ++j) {
-                const size_t offset = rfft_weight_offset(j * q, lanes);
-                store_rfft_forward_pair(ds, bins, j, 4 - j, hn::Set(ds, r[j]), hn::Set(ds, i[j]),
-                                        hn::Set(ds, r[4 - j]), hn::Set(ds, i[4 - j]),
-                                        hn::Set(ds, w[offset]), hn::Set(ds, w[offset + lanes]));
+            const auto store_pairs = [&](auto dst, const size_t stride) HWY_ATTR {
+                HWY_UNROLL(2)
+                for (size_t j = 1; j <= 2; ++j) {
+                    const size_t offset = rfft_weight_offset(j * q, lanes);
+                    store_rfft_forward_pair(ds, dst, j * stride, (4 - j) * stride,
+                                            hn::Set(ds, r[j]), hn::Set(ds, i[j]),
+                                            hn::Set(ds, r[4 - j]), hn::Set(ds, i[4 - j]),
+                                            hn::Set(ds, w[offset]), hn::Set(ds, w[offset + lanes]));
+                }
+            };
+            if constexpr (std::is_same_v<OutPtr, F*>) {
+                store_pairs(out, q);
+            } else {
+                // keep the one-lane pairs split to avoid an interleaved temporary on NEON
+                store_pairs(bins, 1);
+                common::store_scalar<true>(out.advance_complex(q), r[1], i[1]);
+                common::store_scalar<true>(out.advance_complex(2 * q), r[2], i[2]);
+                common::store_scalar<true>(out.advance_complex(3 * q), r[3], i[3]);
             }
-            common::store_scalar<true>(out.advance_complex(q), r[1], i[1]);
-            common::store_scalar<true>(out.advance_complex(2 * q), r[2], i[2]);
-            common::store_scalar<true>(out.advance_complex(3 * q), r[3], i[3]);
         }
 
         struct Bin {
@@ -201,12 +210,12 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * run the paired Stockham forward RFFT for a complex spectrum
+     * run the paired Stockham forward RFFT
      * @tparam F
      * @tparam OutPtr
      * @param state packed CFFT plan
      * @param in real input, consumed by the prefix before any output stores
-     * @param out AoS or SoA spectrum
+     * @param out AoS or SoA spectrum or squared magnitudes
      * @param scratch two Stockham buffers plus space to adjust their placement
      * @param w ordinary and paired RFFT weights
      */

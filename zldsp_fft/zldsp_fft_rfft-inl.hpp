@@ -46,6 +46,8 @@ namespace zldsp::fft::HWY_NAMESPACE {
         using Complex = std::complex<F>;
         using SoA = std::array<F*, 2>;
         using ConstSoA = std::array<const F*, 2>;
+        using PairedStockhamFlag =
+            std::conditional_t<common::TargetKernels::kPairedStockhamRFFT, bool, std::false_type>;
 
         /**
          * real and imaginary offsets of a SoA buffer inside the scratch, in F elements
@@ -67,8 +69,8 @@ namespace zldsp::fft::HWY_NAMESPACE {
         ScratchSoA forward_cfft_output_;
         ScratchSoA backward_cfft_input_;
         size_t scratch_size_ = 0;
-        [[no_unique_address]] std::conditional_t<common::TargetKernels::kPairedStockhamRFFT, bool, std::false_type>
-            paired_stockham_{};
+        [[no_unique_address]] PairedStockhamFlag paired_stockham_{};
+        [[no_unique_address]] PairedStockhamFlag paired_stockham_sqr_mag_{};
 
     public:
         /**
@@ -111,6 +113,8 @@ namespace zldsp::fft::HWY_NAMESPACE {
                 if constexpr (common::TargetKernels::kPairedStockhamRFFT) {
                     paired_stockham_ = common::use_paired_stockham_rfft<F>(state_.cfft_order, thresholds.second);
                     if (paired_stockham_) {
+                        // squared magnitudes only benefit consistently at the last order before hybrid
+                        paired_stockham_sqr_mag_ = state_.cfft_order + 1 == thresholds.second;
                         scratch_size_ += 2 * common::paired_stockham_step<F>(state_.cfft_size);
                     }
                 }
@@ -358,8 +362,9 @@ namespace zldsp::fft::HWY_NAMESPACE {
         template <typename OutPtr>
         void execute_forward(const F* in, OutPtr out, const std::span<F> scratch) const noexcept {
             F* data = check_scratch(scratch);
-            if constexpr (common::TargetKernels::kPairedStockhamRFFT && !std::is_same_v<OutPtr, F*>) {
-                if (paired_stockham_ && reuse_outputs_) {
+            if constexpr (common::TargetKernels::kPairedStockhamRFFT) {
+                const bool paired = std::is_same_v<OutPtr, F*> ? paired_stockham_sqr_mag_ : paired_stockham_;
+                if (paired && reuse_outputs_) {
                     common::execute_stockham_rfft(state_, in, out, data, rfft_w_.get());
                     return;
                 }
