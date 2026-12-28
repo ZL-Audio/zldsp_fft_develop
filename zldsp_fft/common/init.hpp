@@ -276,7 +276,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         stages.resize(num_stages);
         size_t tile_width = 0;
         size_t min_compact_order = 0;
-        if constexpr (TargetKernels::kCompactMacroTwiddles) {
+        if constexpr (kernels::kCompactMacroTwiddles) {
             tile_width = get_macro_twiddle_tile_width<F>();
             // keep the smallest hybrid order dense, including inside larger transforms
             min_compact_order = get_hybrid_order_thresholds<F>().first + 4;
@@ -288,7 +288,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 const size_t num_blocks = std::max<size_t>(1, width / lanes);
                 auto& stage = stages[i];
                 stage = {num_blocks * kMacroTwiddleScalars * lanes, 0};
-                if constexpr (TargetKernels::kCompactMacroTwiddles) {
+                if constexpr (kernels::kCompactMacroTwiddles) {
                     if (order - 2 * i >= min_compact_order) {
                         const size_t stage_tile_width = std::min(tile_width, width);
                         const size_t coarse_scalars = kMacroTwiddleScalars * (width / stage_tile_width);
@@ -496,7 +496,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         }
         const size_t num_blocks = (num_elements + lanes - 1) / lanes;
         const size_t w_size = num_blocks * lanes * 2;
-        const bool pack_paired = TargetKernels::kPairedStockhamRFFT && paired;
+        const bool pack_paired = kernels::kPairedStockhamRFFT && paired;
         w = common::allocate_aligned<F>(w_size + (pack_paired ? cfft_size : 0));
 
         const auto write = [&](const size_t index, const twiddle::Pair<F> p) {

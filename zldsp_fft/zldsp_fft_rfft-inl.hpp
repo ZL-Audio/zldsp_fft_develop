@@ -48,8 +48,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
         using Complex = std::complex<F>;
         using SoA = std::array<F*, 2>;
         using ConstSoA = std::array<const F*, 2>;
-        using PairedStockhamFlag =
-            std::conditional_t<common::TargetKernels::kPairedStockhamRFFT, bool, std::false_type>;
+        using PairedStockhamFlag = std::conditional_t<common::kernels::kPairedStockhamRFFT, bool, std::false_type>;
 
         /**
          * offsets of the real and imaginary planes in scratch, in F elements
@@ -118,7 +117,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
                 }
                 backward_cfft_input_ = {0, state_.micro_stride};
                 scratch_size_ = state_.scratch_size;
-                if constexpr (common::TargetKernels::kPairedStockhamRFFT) {
+                if constexpr (common::kernels::kPairedStockhamRFFT) {
                     paired_stockham_ = common::use_paired_stockham_rfft<F>(state_.cfft_order, thresholds.second);
                     if (paired_stockham_) {
                         // squared magnitudes benefit consistently only at the last order before the hybrid path
@@ -380,7 +379,7 @@ namespace zldsp::fft::HWY_NAMESPACE {
         template <typename OutPtr>
         void execute_forward(const F* in, OutPtr out, const std::span<F> scratch) const noexcept {
             F* data = check_scratch(scratch);
-            if constexpr (common::TargetKernels::kPairedStockhamRFFT) {
+            if constexpr (common::kernels::kPairedStockhamRFFT) {
                 const bool paired = std::is_same_v<OutPtr, F*> ? paired_stockham_sqr_mag_ : paired_stockham_;
                 if (paired && reuse_outputs_) {
                     common::execute_stockham_rfft(state_, in, out, data, rfft_w_.get());

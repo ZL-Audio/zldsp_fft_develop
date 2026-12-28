@@ -27,6 +27,16 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     namespace hn = hwy::HWY_NAMESPACE;
 
     /**
+     * layout between the first and width-4 passes
+     * @note each eight-float vector holds the four outputs of butterflies t and t + distance
+     */
+    enum class Radix4Layout : size_t {
+        kNatural = 1,
+        kPairedDistance2 = 2,
+        kPairedDistance4 = 4,
+    };
+
+    /**
      * view of interleaved real and imaginary values
      * @tparam F scalar type, possibly const
      * @note shift() counts scalar elements and advance_complex() counts complex samples

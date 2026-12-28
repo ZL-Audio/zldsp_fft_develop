@@ -188,9 +188,9 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         static constexpr hn::ScalableTag<F> d;
         static constexpr size_t lanes = hn::MaxLanes(d);
 
-        // the lane-local AVX2 unpack leaves the four butterflies in row order 0, 2, 1, 3
+        // the lane-local unpack leaves the four butterflies in row order 0, 2, 1, 3
         // exchange the middle loads in the final pass to restore natural order
-        static constexpr bool local_aos = kUseLaneLocalAoS<F, InPtr>;
+        static constexpr bool local_aos = kernels::kUseLaneLocalAoS<F, InPtr>;
         static constexpr size_t offset1 = local_aos ? 8 : 4;
         static constexpr size_t offset2 = local_aos ? 4 : 8;
 
@@ -201,8 +201,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             const hn::FixedTag<F, 4> d4;
             {
                 hn::Vec<decltype(d)> x0_r, x0_i, x1_r, x1_i;
-                load_first_pass_complex<is_forward, local_aos>(d, in, x0_r, x0_i);
-                load_first_pass_complex<is_forward, local_aos>(d, in.advance_complex(8), x1_r, x1_i);
+                kernels::load_first_pass_complex<is_forward>(d, in, x0_r, x0_i);
+                kernels::load_first_pass_complex<is_forward>(d, in.advance_complex(8), x1_r, x1_i);
 
                 const auto t02_r = hn::Add(x0_r, x1_r), t02_i = hn::Add(x0_i, x1_i);
                 const auto t13_r = hn::Sub(x0_r, x1_r), t13_i = hn::Sub(x0_i, x1_i);
@@ -289,14 +289,14 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             for (size_t i = 0; i < 4; i += lanes) {
                 hn::Vec<decltype(d)> x0_r, x0_i, x1_r, x1_i, x2_r, x2_i, x3_r, x3_i;
 
-                load_first_pass_complex<is_forward, local_aos>(d, in.advance_complex(i), x0_r, x0_i);
-                load_first_pass_complex<is_forward, local_aos>(d, in.advance_complex(i + 8), x2_r, x2_i);
+                kernels::load_first_pass_complex<is_forward>(d, in.advance_complex(i), x0_r, x0_i);
+                kernels::load_first_pass_complex<is_forward>(d, in.advance_complex(i + 8), x2_r, x2_i);
 
                 const auto t0_r = hn::Add(x0_r, x2_r), t0_i = hn::Add(x0_i, x2_i);
                 const auto t1_r = hn::Sub(x0_r, x2_r), t1_i = hn::Sub(x0_i, x2_i);
 
-                load_first_pass_complex<is_forward, local_aos>(d, in.advance_complex(i + 4), x1_r, x1_i);
-                load_first_pass_complex<is_forward, local_aos>(d, in.advance_complex(i + 12), x3_r, x3_i);
+                kernels::load_first_pass_complex<is_forward>(d, in.advance_complex(i + 4), x1_r, x1_i);
+                kernels::load_first_pass_complex<is_forward>(d, in.advance_complex(i + 12), x3_r, x3_i);
 
                 const auto t2_r = hn::Add(x1_r, x3_r), t2_i = hn::Add(x1_i, x3_i);
                 const auto t3_r = hn::Sub(x1_r, x3_r), t3_i = hn::Sub(x1_i, x3_i);
@@ -356,8 +356,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                                      const F* HWY_RESTRICT w_i) noexcept {
         static constexpr hn::ScalableTag<F> d;
         static constexpr size_t lanes = hn::MaxLanes(d);
-        static constexpr bool local_aos = lanes == 4 && kUseLaneLocalAoS<F, InPtr>;
-        static constexpr bool split_bins = lanes == 2 && TargetKernels::kSplitOrder5Bins;
+        static constexpr bool local_aos = lanes == 4 && kernels::kUseLaneLocalAoS<F, InPtr>;
         static constexpr F kInvSqrt2 = static_cast<F>(detail::twiddle::kInvSqrt2);
 
         HWY_ALIGN F tmp_r[32];
@@ -395,10 +394,10 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
             const auto v0_r = y10_r, v0_i = y10_i;
             const auto v1_r = hn::Mul(hn::Add(y11_r, y11_i), inv_sqrt2),
-                       v1_i = hn::Mul(hn::Sub(y11_i, y11_r), inv_sqrt2);
+                v1_i = hn::Mul(hn::Sub(y11_i, y11_r), inv_sqrt2);
             const auto v2_r = y12_i, v2_i = hn::Neg(y12_r);
             const auto v3_r = hn::Mul(hn::Sub(y13_i, y13_r), inv_sqrt2),
-                       v3_i = hn::Mul(hn::Neg(hn::Add(y13_r, y13_i)), inv_sqrt2);
+                v3_i = hn::Mul(hn::Neg(hn::Add(y13_r, y13_i)), inv_sqrt2);
 
             const auto z00_r = hn::Add(y00_r, v0_r), z00_i = hn::Add(y00_i, v0_i);
             const auto z01_r = hn::Add(y01_r, v1_r), z01_i = hn::Add(y01_i, v1_i);
@@ -421,13 +420,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 const auto in_shift = in.advance_complex(index);
                 hn::Vec<decltype(d)> a_r, a_i, b_r, b_i;
 
-                load_first_pass_complex<is_forward, local_aos>(d, in_shift, a_r, a_i);
-                load_first_pass_complex<is_forward, local_aos>(d, in_shift.advance_complex(16), b_r, b_i);
+                kernels::load_first_pass_complex<is_forward>(d, in_shift, a_r, a_i);
+                kernels::load_first_pass_complex<is_forward>(d, in_shift.advance_complex(16), b_r, b_i);
                 const auto t0_r = hn::Add(a_r, b_r), t0_i = hn::Add(a_i, b_i);
                 const auto t1_r = hn::Sub(a_r, b_r), t1_i = hn::Sub(a_i, b_i);
 
-                load_first_pass_complex<is_forward, local_aos>(d, in_shift.advance_complex(8), a_r, a_i);
-                load_first_pass_complex<is_forward, local_aos>(d, in_shift.advance_complex(24), b_r, b_i);
+                kernels::load_first_pass_complex<is_forward>(d, in_shift.advance_complex(8), a_r, a_i);
+                kernels::load_first_pass_complex<is_forward>(d, in_shift.advance_complex(24), b_r, b_i);
                 const auto t2_r = hn::Add(a_r, b_r), t2_i = hn::Add(a_i, b_i);
                 const auto t3_r = hn::Sub(a_r, b_r), t3_i = hn::Sub(a_i, b_i);
 
@@ -436,13 +435,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                 const auto y02_r = hn::Sub(t0_r, t2_r), y02_i = hn::Sub(t0_i, t2_i);
                 const auto y03_r = hn::Sub(t1_r, t3_i), y03_i = hn::Add(t1_i, t3_r);
 
-                load_first_pass_complex<is_forward, local_aos>(d, in_shift.advance_complex(4), a_r, a_i);
-                load_first_pass_complex<is_forward, local_aos>(d, in_shift.advance_complex(20), b_r, b_i);
+                kernels::load_first_pass_complex<is_forward>(d, in_shift.advance_complex(4), a_r, a_i);
+                kernels::load_first_pass_complex<is_forward>(d, in_shift.advance_complex(20), b_r, b_i);
                 const auto u0_r = hn::Add(a_r, b_r), u0_i = hn::Add(a_i, b_i);
                 const auto u1_r = hn::Sub(a_r, b_r), u1_i = hn::Sub(a_i, b_i);
 
-                load_first_pass_complex<is_forward, local_aos>(d, in_shift.advance_complex(12), a_r, a_i);
-                load_first_pass_complex<is_forward, local_aos>(d, in_shift.advance_complex(28), b_r, b_i);
+                kernels::load_first_pass_complex<is_forward>(d, in_shift.advance_complex(12), a_r, a_i);
+                kernels::load_first_pass_complex<is_forward>(d, in_shift.advance_complex(28), b_r, b_i);
                 const auto u2_r = hn::Add(a_r, b_r), u2_i = hn::Add(a_i, b_i);
                 const auto u3_r = hn::Sub(a_r, b_r), u3_i = hn::Sub(a_i, b_i);
 
@@ -477,21 +476,18 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                     store_transposed_rows<8>(d, tmp_i, z00_i, z01_i, z02_i, z03_i);
                     store_transposed_rows<8>(d, tmp_i + 4, z10_i, z11_i, z12_i, z13_i);
                 } else {
-                    TargetKernels::store_order5_bins(d, tmp_r, index, z00_r, z01_r, z02_r, z03_r, z10_r, z11_r, z12_r,
-                                                     z13_r);
-                    TargetKernels::store_order5_bins(d, tmp_i, index, z00_i, z01_i, z02_i, z03_i, z10_i, z11_i, z12_i,
-                                                     z13_i);
+                    kernels::store_order5_bins(d, tmp_r, index, z00_r, z01_r, z02_r, z03_r, z10_r, z11_r, z12_r, z13_r);
+                    kernels::store_order5_bins(d, tmp_i, index, z00_i, z01_i, z02_i, z03_i, z10_i, z11_i, z12_i, z13_i);
                 }
             }
         }
 
-        // each row holds eight bins, or four bins per block for the split NEON stores
-        static constexpr size_t stride = split_bins ? 4 : 8;
-        // exchange the middle rows to undo the lane-local AVX2 double unpack
+        static constexpr size_t stride = kernels::kOrder5Stride<F>;
         static constexpr size_t offset1 = local_aos ? 2 * stride : stride;
         static constexpr size_t offset2 = local_aos ? stride : 2 * stride;
         for (size_t k = 0; k < 8; k += lanes) {
-            const size_t offset = split_bins ? (k / 4) * 16 + k % 4 : k;
+            // each block holds four rows of consecutive bins
+            const size_t offset = stride == 8 ? k : (k / stride) * (4 * stride) + k % stride;
             const F* const r = tmp_r + offset;
             const F* const i = tmp_i + offset;
             const auto i1 = hn::Load(d, i + offset1), r1 = hn::Load(d, r + offset1);

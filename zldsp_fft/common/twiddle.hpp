@@ -151,7 +151,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
          * @param n power of two, at least 4
          * @param last largest requested index, at most n / 8
          */
-        explicit SplitTable(const size_t n, const size_t last) : order_(static_cast<unsigned>(std::countr_zero(n))) {
+        explicit SplitTable(const size_t n, const size_t last) :
+            order_(static_cast<unsigned>(std::countr_zero(n))) {
             assert(n >= 4 && std::has_single_bit(n) && last <= n / 8);
             if (order_ <= kGridOrder) {
                 return;
@@ -315,7 +316,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
          * @param n power-of-two stage size of at least 4
          * @param max_index largest index including the harmonic multiplier
          */
-        explicit Stage(const size_t n, const size_t max_index) : n_(n) {
+        explicit Stage(const size_t n, const size_t max_index) :
+            n_(n) {
             const size_t last = std::min(n / 8, max_index);
             const SplitTable table(n, last);
             roots_.reserve(last + 1);

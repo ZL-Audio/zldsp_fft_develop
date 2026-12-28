@@ -19,38 +19,6 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     namespace hn = hwy::HWY_NAMESPACE;
 
     /**
-     * layout between the first and width-4 passes
-     * @note each eight-float vector holds the four outputs of butterflies t and t + distance
-     */
-    enum class Radix4Layout : size_t {
-        kNatural = 1,
-        kPairedDistance2 = 2,
-        kPairedDistance4 = 4,
-    };
-
-    /**
-     * select the first-pass layout for a fixed radix-4 kernel
-     * @tparam order even CFFT order of at least 6
-     * @tparam F scalar type
-     * @tparam InPtr first-pass input type
-     * @return spacing between butterflies packed into one vector
-     */
-    template <size_t order, typename F, typename InPtr>
-    [[nodiscard]] inline constexpr Radix4Layout fixed_radix4_layout() noexcept {
-        static_assert(order >= 6 && order % 2 == 0);
-        if constexpr (TargetKernels::kPairedRadix4Layout && std::is_same_v<F, float>) {
-            // the lane-local AoS unpack pairs butterflies two positions apart
-            if constexpr (kUseLaneLocalAoS<F, InPtr>) {
-                return Radix4Layout::kPairedDistance2;
-            } else if constexpr (order >= 8) {
-                // order 6 has only two vectors per arm in the width-4 pass, too few for distance 4
-                return Radix4Layout::kPairedDistance4;
-            }
-        }
-        return Radix4Layout::kNatural;
-    }
-
-    /**
      * convert interleaved or split input to AoSoA in the first radix-4 pass
      * @tparam is_forward true for the forward transform
      * @tparam layout output layout consumed by the width-4 pass
@@ -68,10 +36,9 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         static constexpr size_t lanes = hn::MaxLanes(d);
 
         static constexpr bool paired = layout != Radix4Layout::kNatural;
-        static_assert(layout != Radix4Layout::kPairedDistance2 || kUseLaneLocalAoS<F, Ptr>);
-        // exchange the middle stores to restore natural order for AVX2 doubles
-        static constexpr bool swap_middle = kUseLaneLocalAoS<F, Ptr> && std::is_same_v<F, double>;
-        static constexpr bool local_aos = swap_middle || layout == Radix4Layout::kPairedDistance2;
+        static_assert(layout != Radix4Layout::kPairedDistance2 || kernels::kUseLaneLocalAoS<F, Ptr>);
+        // exchange the middle stores to restore natural order after the lane-local unpack
+        static constexpr bool swap_middle = kernels::kUseLaneLocalAoS<F, Ptr> && std::is_same_v<F, double>;
         static constexpr size_t out_offset1 = (swap_middle ? 4 : 2) * lanes;
         static constexpr size_t out_offset2 = (swap_middle ? 2 : 4) * lanes;
 
@@ -88,8 +55,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             {
                 hn::Vec<decltype(d)> x0_r, x0_i, x2_r, x2_i;
 
-                load_first_pass_complex<is_forward, local_aos>(d, in_shift, x0_r, x0_i);
-                load_first_pass_complex<is_forward, local_aos>(d, in_shift.shift(in_offset2), x2_r, x2_i);
+                kernels::load_radix4_input<is_forward, layout>(d, in_shift, x0_r, x0_i);
+                kernels::load_radix4_input<is_forward, layout>(d, in_shift.shift(in_offset2), x2_r, x2_i);
 
                 t0_r = hn::Add(x0_r, x2_r);
                 t0_i = hn::Add(x0_i, x2_i);
@@ -99,8 +66,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             hn::Vec<decltype(d)> t2_r, t2_i, t3_r, t3_i;
             {
                 hn::Vec<decltype(d)> x1_r, x1_i, x3_r, x3_i;
-                load_first_pass_complex<is_forward, local_aos>(d, in_shift.shift(in_offset1), x1_r, x1_i);
-                load_first_pass_complex<is_forward, local_aos>(d, in_shift.shift(in_offset3), x3_r, x3_i);
+                kernels::load_radix4_input<is_forward, layout>(d, in_shift.shift(in_offset1), x1_r, x1_i);
+                kernels::load_radix4_input<is_forward, layout>(d, in_shift.shift(in_offset3), x3_r, x3_i);
 
                 t2_r = hn::Add(x1_r, x3_r);
                 t2_i = hn::Add(x1_i, x3_i);
@@ -562,13 +529,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             const auto s1_r = hn::Sub(r0, t2_r);
             const auto s1_i = hn::Sub(i0, t2_i);
 
-            TargetKernels::store_last_pass<is_forward>(d, out_shift, hn::Add(s0_r, s2_r), hn::Add(s0_i, s2_i));
-            TargetKernels::store_last_pass<is_forward>(d, out_shift.shift(out_offset2), hn::Sub(s0_r, s2_r),
-                                                       hn::Sub(s0_i, s2_i));
-            TargetKernels::store_last_pass<is_forward>(d, out_shift.shift(out_offset1), hn::Add(s1_r, s3_i),
-                                                       hn::Sub(s1_i, s3_r));
-            TargetKernels::store_last_pass<is_forward>(d, out_shift.shift(out_offset3), hn::Sub(s1_r, s3_i),
-                                                       hn::Add(s1_i, s3_r));
+            kernels::store_last_pass<is_forward>(d, out_shift, hn::Add(s0_r, s2_r), hn::Add(s0_i, s2_i));
+            kernels::store_last_pass<is_forward>(d, out_shift.shift(out_offset2), hn::Sub(s0_r, s2_r),
+                                                 hn::Sub(s0_i, s2_i));
+            kernels::store_last_pass<is_forward>(d, out_shift.shift(out_offset1), hn::Add(s1_r, s3_i),
+                                                 hn::Sub(s1_i, s3_r));
+            kernels::store_last_pass<is_forward>(d, out_shift.shift(out_offset3), hn::Sub(s1_r, s3_i),
+                                                 hn::Add(s1_i, s3_r));
         }
     }
 }

@@ -259,17 +259,17 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         const size_t arm_leaves = leaves / 4;
         const size_t width = arm_leaves * leaf_size;
         const auto range = [&]<bool reconstruct>(const size_t begin, const size_t count, const F* fine, const F* coarse)
-                               HWY_ATTR {
-                                   F* const dest = workspace + 2 * begin;
-                                   if constexpr (std::is_same_v<Ptr, std::nullptr_t>) {
-                                       radix4_dif_aosoa_block_range<reconstruct>(dest, width, count, fine, coarse);
-                                   } else {
-                                       radix4_first_pass_dif_fused_aosoa_range<is_forward, reconstruct>(
-                                           in.advance_complex(begin), dest, leaves * leaf_size, count, fine, coarse);
-                                   }
-                               };
+            HWY_ATTR {
+            F* const dest = workspace + 2 * begin;
+            if constexpr (std::is_same_v<Ptr, std::nullptr_t>) {
+                radix4_dif_aosoa_block_range<reconstruct>(dest, width, count, fine, coarse);
+            } else {
+                radix4_first_pass_dif_fused_aosoa_range<is_forward, reconstruct>(
+                    in.advance_complex(begin), dest, leaves * leaf_size, count, fine, coarse);
+            }
+        };
 
-        if (!TargetKernels::kCompactMacroTwiddles || stages->tile_width == 0) {
+        if (!kernels::kCompactMacroTwiddles || stages->tile_width == 0) {
             for (size_t begin = 0; begin < width; begin += leaf_size) {
                 range.template operator()<false>(begin, leaf_size, w + kMacroTwiddleScalars * begin, nullptr);
             }
@@ -282,7 +282,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             for (size_t begin = 0; begin < width; begin += leaf_size) {
                 for (size_t col = begin == 0 ? tile : 0; col < leaf_size; col += tile) {
                     coarse += kMacroTwiddleScalars;
-                    // load both complex factors once per tile so AVX2 can hoist the broadcasts
+                    // load both complex factors once per tile to hoist the broadcasts
                     const F factors[] = {coarse[0], coarse[1], coarse[2], coarse[3]};
                     range.template operator()<true>(begin + col, tile, w, factors);
                 }

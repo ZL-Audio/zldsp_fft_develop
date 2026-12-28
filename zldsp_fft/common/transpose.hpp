@@ -161,15 +161,15 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * @param num_tile_rows number of rows in this tile
      */
     template <bool is_forward, typename F, typename OutPtr>
-#if HWY_TARGET == HWY_AVX2
+#if HWY_MAX_BYTES == 32
     HWY_INLINE
 #else
     HWY_NOINLINE
 #endif
-        void transpose_hybrid_tile(const CFFTState<F>& state, const F* HWY_RESTRICT transpose_tile_r,
-                                   const F* HWY_RESTRICT transpose_tile_i, OutPtr out, const size_t micro_fft_size,
-                                   const size_t micro_fft_size_padded, const size_t tile_row_begin,
-                                   const size_t num_tile_rows) noexcept {
+    void transpose_hybrid_tile(const CFFTState<F>& state, const F* HWY_RESTRICT transpose_tile_r,
+                               const F* HWY_RESTRICT transpose_tile_i, OutPtr out, const size_t micro_fft_size,
+                               const size_t micro_fft_size_padded, const size_t tile_row_begin,
+                               const size_t num_tile_rows) noexcept {
         static constexpr hn::ScalableTag<F> d;
         static constexpr size_t lanes = hn::MaxLanes(d);
         static constexpr bool is_soa = std::is_same_v<OutPtr, SoAPtr<F>>;
@@ -202,9 +202,9 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                         common::transpose_square_component_to_soa(d, transpose_tile_i + offset, output_i,
                                                                   micro_fft_size_padded, out_stride);
                     } else if constexpr (lanes == 4) {
-                        TargetKernels::transpose_store_4x4_aos<is_forward>(d, transpose_tile_r + offset,
-                                                                           transpose_tile_i + offset, dest,
-                                                                           micro_fft_size_padded, out_stride);
+                        kernels::transpose_store_4x4_aos<is_forward>(d, transpose_tile_r + offset,
+                                                                     transpose_tile_i + offset, dest,
+                                                                     micro_fft_size_padded, out_stride);
                     } else {
                         common::transpose_store_2x2_aos<is_forward>(d, transpose_tile_r + offset,
                                                                     transpose_tile_i + offset, dest,
@@ -216,7 +216,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * specialize the padded input stride for AVX2 while keeping the output stride dynamic
+     * specialize the padded input stride for 256-bit vectors while keeping the output stride dynamic
      * @tparam micro_order compile-time leaf order, or 0 for runtime sizes
      * @tparam F scalar type
      * @tparam OutPtr interleaved or split output view

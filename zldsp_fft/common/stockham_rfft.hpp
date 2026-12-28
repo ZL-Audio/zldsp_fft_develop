@@ -36,7 +36,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     [[nodiscard]] inline constexpr bool use_paired_stockham_rfft(const size_t order,
                                                                  const size_t hybrid_order) noexcept {
         constexpr size_t first = kFirstPairedStockhamOrder<F>;
-        return TargetKernels::kPairedStockhamRFFT && order >= first && order <= first + 4 && order < hybrid_order &&
+        return kernels::kPairedStockhamRFFT && order >= first && order <= first + 4 && order < hybrid_order &&
             order + 2 >= hybrid_order;
     }
 
@@ -161,7 +161,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
                     if constexpr (high) {
                         return hn::Load(d, plane + arm * q + mirror);
                     } else {
-                        return TargetKernels::reverse_rfft_bins(d, hn::LoadU(d, plane + arm * q + k));
+                        return kernels::reverse_rfft_bins(d, hn::LoadU(d, plane + arm * q + k));
                     }
                 };
                 const auto multiply = [&](const size_t arm) HWY_ATTR {

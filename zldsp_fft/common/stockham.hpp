@@ -81,7 +81,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         F* const buffer1 = workspace + 2 * stride;
 
         if constexpr (stockham_first_radix(order) == 4) {
-            constexpr auto layout = fixed_radix4_layout<order, F, InPtr>();
+            constexpr auto layout = kernels::fixed_radix4_layout<order, F, InPtr>();
             common::radix4_first_pass_fused_aosoa<is_forward, layout>(in, buffer1, n);
             common::radix4_width4_aosoa<layout>(buffer1, buffer0, n, w);
             execute_stockham_fixed_tail<n, 16, is_forward>(buffer0, buffer1, out, w + stockham_w_stride<F>(4));
@@ -109,7 +109,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         const F* HWY_RESTRICT w = state.micro_w.get();
 
         if constexpr (stockham_first_radix(order) == 4) {
-            constexpr auto layout = fixed_radix4_layout<order, F, const F*>();
+            constexpr auto layout = kernels::fixed_radix4_layout<order, F, const F*>();
             common::radix4_first_pass_aosoa<layout>(macro_leaf, micro_workspace, n);
             common::radix4_width4_aosoa<layout>(micro_workspace, macro_leaf, n, w);
             execute_stockham_fixed_tail<n, 16, true>(macro_leaf, micro_workspace, out, w + stockham_w_stride<F>(4));

@@ -114,7 +114,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
 
             if constexpr (!std::is_same_v<OutPtr, F*>) {
                 if (!is_forward || rfft_w == nullptr) {
-                    if constexpr (TargetKernels::kFixedHybridTranspose) {
+                    if constexpr (kernels::kFixedHybridTranspose) {
                         // split float output already uses a separate loop per plane
                         static constexpr bool split_float =
                             std::is_same_v<F, float> && std::is_same_v<OutPtr, SoAPtr<F>>;
@@ -132,7 +132,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             if constexpr (is_forward) {
                 HWY_DASSERT(rfft_w != nullptr && num_tile_rows == state.num_micro_ffts);
                 const size_t transpose_columns =
-                    TargetKernels::kRuntimeTransposeStride ? state.cfft_size / num_tile_rows : micro_fft_size;
+                    kernels::rfft_transpose_columns(micro_fft_size, state.cfft_size / num_tile_rows);
                 transpose_rfft_single_tile<micro_order>(tile.real, tile.imag, out, transpose_columns, num_tile_rows,
                                                         rfft_w);
                 return;
@@ -165,7 +165,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         static_assert(rows % (2 * height) == 0);
         const size_t columns = size_t{1} << (micro_order == 0 ? state.micro_order : micro_order);
         const size_t stride = columns + padding;
-        const size_t transpose_columns = TargetKernels::kRuntimeTransposeStride ? state.cfft_size / rows : columns;
+        const size_t transpose_columns = kernels::rfft_transpose_columns(columns, state.cfft_size / rows);
         HWY_DASSERT(state.num_micro_ffts == rows && 2 * (height + 1) * stride <= state.cfft_size);
         const auto a = workspace.shift(padding);
         const auto b = a.shift((height + 1) * stride);
