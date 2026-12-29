@@ -299,14 +299,21 @@ namespace {
         };
         size_t offset = 0;
         const size_t micro_size = size_t{1} << state.micro_order;
+        const F* const micro_w = state.micro_w.get();
+        if (state.micro_order >= 4 && (!micro_w || !hwy::IsAligned(micro_w, lanes * sizeof(F)))) {
+            throw std::runtime_error("Missing or misaligned CFFT weights");
+        }
         if (state.micro_order < 4) {
-            if (state.micro_w) throw std::runtime_error("Unexpected small CFFT weights");
+            if (micro_w) throw std::runtime_error("Unexpected small CFFT weights");
         } else if (state.micro_order < 6) {
+            const F* const roots = micro_size == 16 ? fft::kShortCFFTRoots<F, 16>.data()
+                                                     : fft::kShortCFFTRoots<F, 32>.data();
+            if (micro_w != roots) throw std::runtime_error("Short CFFT weights are not shared");
             const size_t width = micro_size / 4;
             for (size_t m = 1; m <= 3; ++m) {
                 for (size_t k = 0; k < width; ++k, ++offset) {
-                    component(state.micro_w[offset], k * m, micro_size, false);
-                    component(state.micro_w[3 * width + offset], k * m, micro_size, true);
+                    component(micro_w[offset], k * m, micro_size, false);
+                    component(micro_w[3 * width + offset], k * m, micro_size, true);
                 }
             }
         } else {
@@ -321,9 +328,13 @@ namespace {
                 passes != fft::stockham_num_passes(state.micro_order)) {
                 throw std::runtime_error("Stockham schedule mismatch");
             }
+            const F* const prefix = first == 4 ? fft::kStockhamPrefix<F, 4>.data() : fft::kStockhamPrefix<F, 8>.data();
+            if ((micro_w == prefix) != (micro_size / 4 <= fft::kStockhamPrefixMaxWidth)) {
+                throw std::runtime_error("Unexpected Stockham table storage");
+            }
             for (size_t width = first; width < micro_size; width *= 4) {
                 const size_t pack = width == 4 ? std::max<size_t>(4, lanes) : lanes;
-                const size_t count = dense(state.micro_w.get() + offset, width, 4 * width, pack, 3);
+                const size_t count = dense(micro_w + offset, width, 4 * width, pack, 3);
                 if (count != fft::stockham_w_stride<F>(width)) throw std::runtime_error("Micro layout mismatch");
                 offset += count;
             }
@@ -342,18 +353,25 @@ namespace {
             if (count != stage.w_stride) throw std::runtime_error("Macro layout mismatch");
             offset += count;
         }
-        hwy::AlignedFreeUniquePtr<F[]> weights;
         const auto config = fft::get_cfft_config<F>(order - 1);
         const bool paired = fft::use_paired_stockham_rfft<F>(order - 1, config.hybrid_order);
         if (order <= 10 && (config.micro_order != order - 1 || config.hybrid_order != 0 || paired)) {
             throw std::runtime_error("Unexpected cache-dependent RFFT plan");
         }
-        fft::generate_rfft_pre_post_w(order - 1, weights, paired);
+        const auto table = fft::generate_rfft_pre_post_w<F>(order - 1, paired);
+        const F* const weights = table.get();
         if (order == 1) {
             if (weights) throw std::runtime_error("Unexpected order-1 RFFT weights");
             return;
         }
         const size_t real_lanes = std::min(lanes, n / 4);
+        if (!weights || !hwy::IsAligned(weights, real_lanes * sizeof(F))) {
+            throw std::runtime_error("Missing or misaligned RFFT weights");
+        }
+        if (n / 2 <= fft::kShortRFFTMaxPackedSize && !paired &&
+            weights != fft::kShortRFFTWeights<F>.data() + fft::short_rfft_weight_offset(n / 2)) {
+            throw std::runtime_error("Short RFFT weights are not shared");
+        }
         if (fft::dispatch_rfft_tag<F>(order - 1, [](auto d) { return hn::Lanes(d); }) != real_lanes) {
             throw std::runtime_error("RFFT packing mismatch");
         }

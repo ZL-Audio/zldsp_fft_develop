@@ -10,7 +10,9 @@
 #include <bit>
 #include <complex>
 #include <cstddef>
+#include <memory>
 #include <new>
+#include <span>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -93,6 +95,50 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
+     * read-only twiddles backed by static storage or an aligned allocation
+     * @tparam F scalar type
+     */
+    template <typename F>
+    class TwiddleTable {
+        struct Deleter {
+            bool owned = false;
+
+            void operator()(const F* data) const noexcept {
+                // the allocator reads its header even before a no-op callback
+                if (owned) {
+                    hwy::AlignedFreer{}(data);
+                }
+            }
+        };
+
+        std::unique_ptr<const F[], Deleter> data_;
+
+    public:
+        TwiddleTable() = default;
+
+        /**
+         * reference a precomputed table
+         * @param data aligned coefficients with static storage duration
+         */
+        explicit TwiddleTable(const F* data) noexcept : data_(data) {
+        }
+
+        /**
+         * take ownership of a generated table
+         * @param data coefficients allocated with the default Highway allocator
+         */
+        explicit TwiddleTable(hwy::AlignedFreeUniquePtr<F[]> data) noexcept : data_(data.release(), Deleter{true}) {
+        }
+
+        /**
+         * @return aligned coefficients, or nullptr for an empty table
+         */
+        [[nodiscard]] const F* get() const noexcept {
+            return data_.get();
+        }
+    };
+
+    /**
      * read-only CFFT state with strides and scratch size in scalar elements
      * @tparam F scalar type
      */
@@ -102,7 +148,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         size_t cfft_order = 0;
 
         size_t micro_order = 0;
-        hwy::AlignedFreeUniquePtr<const F[]> micro_w;
+        TwiddleTable<F> micro_w;
         size_t micro_stride = 0;
 
         size_t num_macro_stages = 0;
@@ -158,7 +204,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * @tparam n complex length, either 16 or 32
      */
     template <typename F, size_t n>
-    inline constexpr auto kShortCFFTRoots = [] {
+    HWY_ALIGN inline constexpr auto kShortCFFTRoots = [] {
         static_assert(n == 16 || n == 32);
         constexpr size_t width = n / 4;
         std::array<F, 6 * width> table{};
@@ -168,23 +214,6 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         });
         return table;
     }();
-
-    /**
-     * copy the split twiddle table for a short CFFT
-     * @tparam F scalar type
-     * @param order CFFT order, either 4 or 5
-     * @return aligned real twiddles followed by imaginary twiddles
-     */
-    template <typename F>
-    [[nodiscard]] inline hwy::AlignedFreeUniquePtr<F[]> generate_order_4_5_w(const size_t order) {
-        HWY_DASSERT(order == 4 || order == 5);
-        const auto copy = [](const auto& table) {
-            auto w = allocate_aligned<F>(table.size());
-            std::copy(table.begin(), table.end(), w.get());
-            return w;
-        };
-        return order == 4 ? copy(kShortCFFTRoots<F, 16>) : copy(kShortCFFTRoots<F, 32>);
-    }
 
     /**
      * select the twiddle-free first pass
@@ -240,7 +269,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * @tparam first_width 4 for even orders or 8 for odd orders
      */
     template <typename F, size_t first_width>
-    inline constexpr auto kStockhamPrefix = [] {
+    HWY_ALIGN inline constexpr auto kStockhamPrefix = [] {
         constexpr size_t lanes = hn::MaxLanes(hn::ScalableTag<F>());
         std::array<F, stockham_w_count<F>(first_width, kStockhamPrefixMaxWidth)> table{};
         size_t offset = 0;
@@ -257,33 +286,31 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }();
 
     /**
-     * generate radix-4 twiddles in Stockham pass order, skipping the twiddle-free first pass
+     * prepare radix-4 twiddles in Stockham pass order, skipping the twiddle-free first pass
      * @tparam F scalar type
      * @param order order of the CFFT, at least 6
-     * @return aligned twiddle buffer
+     * @return a shared prefix or a contiguous table with additional passes
      */
     template <typename F>
-    [[nodiscard]] inline hwy::AlignedFreeUniquePtr<F[]> generate_stockham_w(const size_t order) {
+    [[nodiscard]] inline TwiddleTable<F> generate_stockham_w(const size_t order) {
         constexpr size_t lanes = hn::MaxLanes(hn::ScalableTag<F>());
         const size_t first_width = stockham_first_radix(order);
         const size_t last_width = (size_t{1} << order) / 4;
-        const size_t count = stockham_w_count<F>(first_width, last_width);
-        auto w = allocate_aligned<F>(count);
-        const auto copy_prefix = [&](const auto& table) {
-            const size_t used = std::min(count, table.size());
-            std::copy_n(table.data(), used, w.get());
-            return used;
-        };
-        const size_t copied =
-            first_width == 4 ? copy_prefix(kStockhamPrefix<F, 4>) : copy_prefix(kStockhamPrefix<F, 8>);
-        F* stage = w.get() + copied;
+        const auto prefix =
+            first_width == 4 ? std::span<const F>(kStockhamPrefix<F, 4>) : std::span<const F>(kStockhamPrefix<F, 8>);
+        if (last_width <= kStockhamPrefixMaxWidth) {
+            return TwiddleTable<F>(prefix.data());
+        }
+
+        auto w = allocate_aligned<F>(stockham_w_count<F>(first_width, last_width));
+        F* stage = std::copy(prefix.begin(), prefix.end(), w.get());
         for (size_t width = first_width; width <= last_width; width *= 4) {
             if (width > kStockhamPrefixMaxWidth) {
                 generate_dense_radix4_w<F, lanes>(width, stage);
                 stage += stockham_w_stride<F>(width);
             }
         }
-        return w;
+        return TwiddleTable<F>(std::move(w));
     }
 
     /**
@@ -441,7 +468,8 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         state.micro_order = config.micro_order;
         if (cfft_order < 6) {
             if (cfft_order >= 4) {
-                state.micro_w = generate_order_4_5_w<F>(cfft_order);
+                state.micro_w =
+                    TwiddleTable<F>(cfft_order == 4 ? kShortCFFTRoots<F, 16>.data() : kShortCFFTRoots<F, 32>.data());
             }
             return state;
         }
@@ -515,15 +543,24 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     inline constexpr size_t kShortRFFTMaxPackedSize = 32;
 
     /**
-     * ordinary weights for packed sizes m = 2, 4, ..., 32 at scalar offset m - 2
+     * locate a packed RFFT weight block, largest first to preserve SIMD alignment without padding
+     * @param m packed complex length, a power of two from 2 through 32
+     * @return scalar offset of the first weight
+     */
+    [[nodiscard]] inline constexpr size_t short_rfft_weight_offset(const size_t m) noexcept {
+        return 2 * (kShortRFFTMaxPackedSize - m);
+    }
+
+    /**
+     * ordinary weights for packed sizes m = 32, 16, ..., 2
      * @tparam F scalar type
      */
     template <typename F>
-    inline constexpr auto kShortRFFTWeights = [] {
+    HWY_ALIGN inline constexpr auto kShortRFFTWeights = [] {
         constexpr size_t full = hn::MaxLanes(hn::ScalableTag<F>());
         std::array<F, 2 * kShortRFFTMaxPackedSize - 2> table{};
         for (size_t m = 2; m <= kShortRFFTMaxPackedSize; m *= 2) {
-            fill_rfft_weights(m, std::min(m / 2, full), table.data() + (m - 2));
+            fill_rfft_weights(m, std::min(m / 2, full), table.data() + short_rfft_weight_offset(m));
         }
         return table;
     }();
@@ -532,31 +569,28 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * generate weights shared by forward and backward RFFTs
      * @tparam F scalar type
      * @param cfft_order order of the packed CFFT
-     * @param w receives the aligned weights, unchanged for a two-point RFFT
      * @param paired append weights for the paired Stockham forward pass
+     * @return precomputed or generated weights, empty for a two-point RFFT
      */
     template <typename F>
-    inline void generate_rfft_pre_post_w(const size_t cfft_order, hwy::AlignedFreeUniquePtr<F[]>& w,
-                                         const bool paired = false) {
-        const size_t lanes = dispatch_rfft_tag<F>(cfft_order, [](auto d) HWY_ATTR {
-            return hn::Lanes(d);
-        });
+    [[nodiscard]] inline TwiddleTable<F> generate_rfft_pre_post_w(const size_t cfft_order, const bool paired = false) {
         const size_t cfft_size = static_cast<size_t>(1) << cfft_order;
         const size_t num_elements = cfft_size / 2;
         if (num_elements == 0) {
-            return;
+            return {};
         }
-        const size_t num_blocks = (num_elements + lanes - 1) / lanes;
-        const size_t w_size = num_blocks * lanes * 2;
+        const size_t lanes = dispatch_rfft_tag<F>(cfft_order, [](auto d) HWY_ATTR {
+            return hn::Lanes(d);
+        });
         const bool pack_paired = kernels::kPairedStockhamRFFT && paired;
-        w = common::allocate_aligned<F>(w_size + (pack_paired ? cfft_size : 0));
-
         constexpr size_t full = hn::MaxLanes(hn::ScalableTag<F>());
         if (cfft_size <= kShortRFFTMaxPackedSize && !pack_paired && lanes == std::min(num_elements, full)) {
-            HWY_DASSERT(w_size == cfft_size);
-            std::copy_n(kShortRFFTWeights<F>.data() + (cfft_size - 2), cfft_size, w.get());
-            return;
+            return TwiddleTable<F>(kShortRFFTWeights<F>.data() + short_rfft_weight_offset(cfft_size));
         }
+
+        const size_t num_blocks = (num_elements + lanes - 1) / lanes;
+        const size_t w_size = num_blocks * lanes * 2;
+        auto w = allocate_aligned<F>(w_size + (pack_paired ? cfft_size : 0));
         fill_rfft_weights(cfft_size, lanes, w.get());
         for (size_t k = num_elements + 1; k <= num_blocks * lanes; ++k) {
             const size_t offset = rfft_weight_offset(k, lanes);
@@ -567,6 +601,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             HWY_DASSERT(w_size == cfft_size);
             pack_stockham_rfft_weights(cfft_size, w.get(), w.get() + w_size);
         }
+        return TwiddleTable<F>(std::move(w));
     }
 }
 
