@@ -6,6 +6,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <complex>
 #include <cstddef>
@@ -43,13 +44,14 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     /**
      * get the SIMD-aligned macro twiddle tile width from the L1 data-cache budget
      * @tparam F scalar type
+     * @param l1_size data cache size in bytes
      * @return power-of-two tile width, capped at 256 butterfly positions
      */
     template <typename F>
-    [[nodiscard]] inline size_t get_macro_twiddle_tile_width() {
+    [[nodiscard]] inline constexpr size_t get_macro_twiddle_tile_width(const size_t l1_size) noexcept {
         // budget one sixth of L1 for the fine factors
-        const size_t max_tile_width = get_l1d_cache_size() / (6 * kMacroTwiddleScalars * sizeof(F));
-        static constexpr size_t lanes = hn::MaxLanes(hn::ScalableTag<F>());
+        const size_t max_tile_width = l1_size / (6 * kMacroTwiddleScalars * sizeof(F));
+        constexpr size_t lanes = hn::MaxLanes(hn::ScalableTag<F>());
         return std::max(lanes, std::min<size_t>(256, std::bit_floor(max_tile_width)));
     }
 
@@ -120,11 +122,11 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     /**
      * get cache-line color padding while retaining Highway alignment
      * @tparam F scalar type
+     * @param line_size cache line size in bytes
      * @return padding in scalar elements
      */
     template <typename F>
-    [[nodiscard]] inline size_t get_cache_color_padding() {
-        const size_t line_size = std::max<size_t>(get_cache_line_size(), HWY_ALIGNMENT);
+    [[nodiscard]] inline constexpr size_t get_cache_color_padding(const size_t line_size) noexcept {
         const size_t aligned_size = ((line_size + HWY_ALIGNMENT - 1) / HWY_ALIGNMENT) * HWY_ALIGNMENT;
         return aligned_size / sizeof(F);
     }
@@ -151,50 +153,37 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * generate split twiddles for the 16-point and 32-point kernels
+     * split real and imaginary twiddles for a short CFFT kernel
      * @tparam F scalar type
-     * @param order order of the CFFT, either 4 or 5
-     * @return real twiddles followed by imaginary twiddles
+     * @tparam n complex length, either 16 or 32
+     */
+    template <typename F, size_t n>
+    inline constexpr auto kShortCFFTRoots = [] {
+        static_assert(n == 16 || n == 32);
+        constexpr size_t width = n / 4;
+        std::array<F, 6 * width> table{};
+        twiddle::generate_radix4<F>(n, [&](const size_t m, const size_t k, const twiddle::Pair<F> p) {
+            table[m * width + k] = p.c;
+            table[(3 + m) * width + k] = p.s;
+        });
+        return table;
+    }();
+
+    /**
+     * copy the split twiddle table for a short CFFT
+     * @tparam F scalar type
+     * @param order CFFT order, either 4 or 5
+     * @return aligned real twiddles followed by imaginary twiddles
      */
     template <typename F>
     [[nodiscard]] inline hwy::AlignedFreeUniquePtr<F[]> generate_order_4_5_w(const size_t order) {
-        const size_t n = size_t{1} << order;
-        const size_t width = n / 4;
-        const size_t component_size = 3 * width;
-        auto w = allocate_aligned<F>(2 * component_size);
-        F* HWY_RESTRICT w_r = w.get();
-        F* HWY_RESTRICT w_i = w.get() + component_size;
-
-        twiddle::generate_radix4<F>(n, [&](const size_t m, const size_t k, const twiddle::Pair<F> p) {
-            w_r[m * width + k] = p.c;
-            w_i[m * width + k] = p.s;
-        });
-        return w;
-    }
-
-    /**
-     * generate dense radix-4 twiddle factors directly into SIMD blocks
-     * @tparam F scalar type
-     * @tparam lanes number of positions in each vector block
-     * @tparam harmonics number of roots per position (2 for macro DIF, 3 for Stockham)
-     * @param width butterfly positions per arm
-     * @param w space for 2 * harmonics * max(width, lanes) scalars
-     */
-    template <typename F, size_t lanes, size_t harmonics = 3>
-    inline void generate_dense_radix4_w(const size_t width, F* const w) {
-        const auto write = [&](const size_t m, const size_t k, const twiddle::Pair<F> p) {
-            const size_t offset = ((k / lanes) * harmonics + m) * 2 * lanes + k % lanes;
-            w[offset] = p.c;
-            w[offset + lanes] = p.s;
+        HWY_DASSERT(order == 4 || order == 5);
+        const auto copy = [](const auto& table) {
+            auto w = allocate_aligned<F>(table.size());
+            std::copy(table.begin(), table.end(), w.get());
+            return w;
         };
-        twiddle::generate_radix4<F, harmonics>(width << 2, write);
-        // repeat small stages to fill SIMD lanes
-        for (size_t k = width; k < lanes; ++k) {
-            for (size_t m = 0; m < harmonics; ++m) {
-                w[2 * m * lanes + k] = w[2 * m * lanes + (k & (width - 1))];
-                w[(2 * m + 1) * lanes + k] = w[(2 * m + 1) * lanes + (k & (width - 1))];
-            }
-        }
+        return order == 4 ? copy(kShortCFFTRoots<F, 16>) : copy(kShortCFFTRoots<F, 32>);
     }
 
     /**
@@ -228,6 +217,46 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
+     * count the twiddle scalars in consecutive Stockham passes
+     * @tparam F scalar type
+     * @param first_width first pass width with twiddles
+     * @param last_width inclusive upper bound on the pass width
+     * @return total scalar count including lane padding
+     */
+    template <typename F>
+    [[nodiscard]] inline constexpr size_t stockham_w_count(const size_t first_width, const size_t last_width) noexcept {
+        size_t count = 0;
+        for (size_t width = first_width; width <= last_width; width *= 4) {
+            count += stockham_w_stride<F>(width);
+        }
+        return count;
+    }
+
+    inline constexpr size_t kStockhamPrefixMaxWidth = 64;
+
+    /**
+     * precomputed Stockham passes in the same SIMD layout as later stages
+     * @tparam F scalar type
+     * @tparam first_width 4 for even orders or 8 for odd orders
+     */
+    template <typename F, size_t first_width>
+    inline constexpr auto kStockhamPrefix = [] {
+        constexpr size_t lanes = hn::MaxLanes(hn::ScalableTag<F>());
+        std::array<F, stockham_w_count<F>(first_width, kStockhamPrefixMaxWidth)> table{};
+        size_t offset = 0;
+        for (size_t width = first_width; width <= kStockhamPrefixMaxWidth; width *= 4) {
+            if (width == 4) {
+                // the width-4 kernel consumes a full group even with two double lanes
+                generate_dense_radix4_w<F, std::max<size_t>(4, lanes)>(width, table.data() + offset);
+            } else {
+                generate_dense_radix4_w<F, lanes>(width, table.data() + offset);
+            }
+            offset += stockham_w_stride<F>(width);
+        }
+        return table;
+    }();
+
+    /**
      * generate radix-4 twiddles in Stockham pass order, skipping the twiddle-free first pass
      * @tparam F scalar type
      * @param order order of the CFFT, at least 6
@@ -238,21 +267,21 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         constexpr size_t lanes = hn::MaxLanes(hn::ScalableTag<F>());
         const size_t first_width = stockham_first_radix(order);
         const size_t last_width = (size_t{1} << order) / 4;
-        size_t count = 0;
-        for (size_t width = first_width; width <= last_width; width *= 4) {
-            count += stockham_w_stride<F>(width);
-        }
-
+        const size_t count = stockham_w_count<F>(first_width, last_width);
         auto w = allocate_aligned<F>(count);
-        F* stage = w.get();
+        const auto copy_prefix = [&](const auto& table) {
+            const size_t used = std::min(count, table.size());
+            std::copy_n(table.data(), used, w.get());
+            return used;
+        };
+        const size_t copied =
+            first_width == 4 ? copy_prefix(kStockhamPrefix<F, 4>) : copy_prefix(kStockhamPrefix<F, 8>);
+        F* stage = w.get() + copied;
         for (size_t width = first_width; width <= last_width; width *= 4) {
-            if (width == 4) {
-                // the width-4 kernel consumes a full group even with two double lanes
-                generate_dense_radix4_w<F, std::max<size_t>(4, lanes)>(width, stage);
-            } else {
+            if (width > kStockhamPrefixMaxWidth) {
                 generate_dense_radix4_w<F, lanes>(width, stage);
+                stage += stockham_w_stride<F>(width);
             }
-            stage += stockham_w_stride<F>(width);
         }
         return w;
     }
@@ -262,12 +291,13 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
      * @tparam F scalar type
      * @param order base-2 logarithm of the CFFT length
      * @param num_stages number of radix-4 stages before the leaves
+     * @param config cache settings for this plan
      * @param w receives the aligned twiddle table
      * @param stages receives the stride and tile width of each stage
      * @return padded macro workspace stride in scalar elements
      */
     template <typename F>
-    inline size_t init_cooley_tukey_cfft_state(const size_t order, const size_t num_stages,
+    inline size_t init_cooley_tukey_cfft_state(const size_t order, const size_t num_stages, const CFFTConfig& config,
                                                hwy::AlignedFreeUniquePtr<F[]>& w,
                                                std::vector<MacroTwiddleStage>& stages) {
         static constexpr hn::ScalableTag<F> d;
@@ -277,9 +307,9 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         size_t tile_width = 0;
         size_t min_compact_order = 0;
         if constexpr (kernels::kCompactMacroTwiddles) {
-            tile_width = get_macro_twiddle_tile_width<F>();
+            tile_width = get_macro_twiddle_tile_width<F>(config.l1_size);
             // keep the smallest hybrid order dense, including inside larger transforms
-            min_compact_order = get_hybrid_order_thresholds<F>().first + 4;
+            min_compact_order = config.hybrid_order + 1;
         }
         {
             for (size_t i = 0; i < num_stages; ++i) {
@@ -363,54 +393,72 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * initialize twiddle factors and the scratch layout for CFFT
+     * initialize the Stockham passes and any macro stages
+     * @pre the CFFT order and leaf order are at least 6
      * @tparam F scalar type
-     * @param cfft_order base-2 logarithm of the CFFT length
-     * @param thresholds maximum leaf order and first hybrid order
-     * @return initialized CFFT state
+     * @param state CFFT dimensions, receives the tables and scratch layout
+     * @param config leaf order and cache settings for this plan
      */
     template <typename F>
-    [[nodiscard]] inline CFFTState<F>
-    make_cfft_state(const size_t cfft_order,
-                    const std::pair<size_t, size_t> thresholds = get_hybrid_order_thresholds<F>()) {
-        CFFTState<F> state;
-        state.cfft_order = cfft_order;
-        state.cfft_size = size_t{1} << cfft_order;
-        state.micro_order = cfft_order;
-        const auto [max_l1_order, hybrid_switch_order] = thresholds;
-        if (cfft_order >= hybrid_switch_order) {
-            // each radix-4 stage consumes two bits, so the leaf and full orders must have the same parity
-            state.micro_order = max_l1_order - ((cfft_order - max_l1_order) % 2);
-            state.num_macro_stages = (cfft_order - state.micro_order) / 2;
-        }
-
+    inline void init_stockham_cfft_state(CFFTState<F>& state, const CFFTConfig& config) {
+        const size_t cfft_order = state.cfft_order;
+        state.num_macro_stages = (cfft_order - state.micro_order) / 2;
         const size_t micro_fft_size = size_t{1} << state.micro_order;
-        if (state.micro_order >= 6) {
-            state.micro_stride = get_cfft_stride<F>(micro_fft_size);
-            state.micro_w = generate_stockham_w<F>(state.micro_order);
-        } else if (state.micro_order >= 4) {
-            state.micro_w = generate_order_4_5_w<F>(state.micro_order);
-        }
-
+        state.micro_stride = get_cfft_stride<F>(micro_fft_size);
+        state.micro_w = generate_stockham_w<F>(state.micro_order);
         if (state.num_macro_stages == 0) {
             // two alternating buffers, each holding a real and an imaginary component
             state.scratch_size = 4 * state.micro_stride;
-            return state;
+            return;
         }
 
         hwy::AlignedFreeUniquePtr<F[]> macro_w;
         state.macro_stride =
-            init_cooley_tukey_cfft_state(cfft_order, state.num_macro_stages, macro_w, state.macro_stages);
+            init_cooley_tukey_cfft_state(cfft_order, state.num_macro_stages, config, macro_w, state.macro_stages);
         state.macro_w = std::move(macro_w);
         state.num_micro_ffts = size_t{1} << (cfft_order - state.micro_order);
         const size_t tile_rows = std::min(kHybridTransposeTileRows, state.num_micro_ffts);
         state.transpose_tile_stride =
-            tile_rows * (micro_fft_size + get_transpose_padding<F>()) + get_cache_color_padding<F>();
+            tile_rows * (micro_fft_size + get_transpose_padding<F>()) + get_cache_color_padding<F>(config.line_size);
 
         // hybrid scratch holds the macro leaves, both tile planes, and one reusable micro buffer
         state.scratch_size = 2 * state.macro_stride + 2 * state.transpose_tile_stride + 2 * state.micro_stride;
         init_radix4_digit_reversal(state.num_micro_ffts, state.num_macro_stages, state.radix4_digit_reversal);
+    }
+
+    /**
+     * initialize twiddle factors and the scratch layout for CFFT
+     * @tparam F scalar type
+     * @param cfft_order base-2 logarithm of the CFFT length
+     * @param config leaf order and cache settings for this plan
+     * @return initialized CFFT state
+     */
+    template <typename F>
+    [[nodiscard]] inline CFFTState<F> make_cfft_state(const size_t cfft_order, const CFFTConfig& config) {
+        CFFTState<F> state;
+        state.cfft_order = cfft_order;
+        state.cfft_size = size_t{1} << cfft_order;
+        state.micro_order = config.micro_order;
+        if (cfft_order < 6) {
+            if (cfft_order >= 4) {
+                state.micro_w = generate_order_4_5_w<F>(cfft_order);
+            }
+            return state;
+        }
+
+        init_stockham_cfft_state(state, config);
         return state;
+    }
+
+    /**
+     * select the decomposition and initialize a standalone CFFT plan
+     * @tparam F scalar type
+     * @param cfft_order base-2 logarithm of the complex length
+     * @return initialized CFFT state
+     */
+    template <typename F>
+    [[nodiscard]] inline CFFTState<F> make_cfft_state(const size_t cfft_order) {
+        return make_cfft_state<F>(cfft_order, get_cfft_config<F>(cfft_order));
     }
 
     /**
@@ -439,17 +487,6 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
     }
 
     /**
-     * locate a bin in alternating cosine and shifted sine vectors
-     * @param bin positive bin index starting at 1
-     * @param lanes number of weights per vector
-     * @return scalar offset of the cosine weight
-     */
-    [[nodiscard]] inline constexpr size_t rfft_weight_offset(const size_t bin, const size_t lanes) noexcept {
-        const size_t i = bin - 1;
-        return i + (i & (size_t{0} - lanes));
-    }
-
-    /**
      * pack the existing RFFT weights in the order consumed by the paired Stockham last pass
      * @tparam F scalar type
      * @param m packed CFFT length
@@ -475,6 +512,22 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         }
     }
 
+    inline constexpr size_t kShortRFFTMaxPackedSize = 32;
+
+    /**
+     * ordinary weights for packed sizes m = 2, 4, ..., 32 at scalar offset m - 2
+     * @tparam F scalar type
+     */
+    template <typename F>
+    inline constexpr auto kShortRFFTWeights = [] {
+        constexpr size_t full = hn::MaxLanes(hn::ScalableTag<F>());
+        std::array<F, 2 * kShortRFFTMaxPackedSize - 2> table{};
+        for (size_t m = 2; m <= kShortRFFTMaxPackedSize; m *= 2) {
+            fill_rfft_weights(m, std::min(m / 2, full), table.data() + (m - 2));
+        }
+        return table;
+    }();
+
     /**
      * generate weights shared by forward and backward RFFTs
      * @tparam F scalar type
@@ -489,7 +542,6 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             return hn::Lanes(d);
         });
         const size_t cfft_size = static_cast<size_t>(1) << cfft_order;
-        const size_t rfft_size = cfft_size << 1;
         const size_t num_elements = cfft_size / 2;
         if (num_elements == 0) {
             return;
@@ -499,23 +551,17 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         const bool pack_paired = kernels::kPairedStockhamRFFT && paired;
         w = common::allocate_aligned<F>(w_size + (pack_paired ? cfft_size : 0));
 
-        const auto write = [&](const size_t index, const twiddle::Pair<F> p) {
-            const size_t offset = rfft_weight_offset(index, lanes);
-            w[offset] = p.c;
-            w[offset + lanes] = p.s;
-        };
-        const twiddle::SplitTable roots(rfft_size, num_elements / 2);
-        for (size_t k = 0; k <= num_elements / 2; ++k) {
-            const auto a = roots.octant<F>(k);
-            if (k != 0) {
-                write(k, twiddle::rfft_weights(a));
-            }
-            if (k != num_elements - k) {
-                write(num_elements - k, twiddle::rfft_weights(decltype(a){a.s, a.c}));
-            }
+        constexpr size_t full = hn::MaxLanes(hn::ScalableTag<F>());
+        if (cfft_size <= kShortRFFTMaxPackedSize && !pack_paired && lanes == std::min(num_elements, full)) {
+            HWY_DASSERT(w_size == cfft_size);
+            std::copy_n(kShortRFFTWeights<F>.data() + (cfft_size - 2), cfft_size, w.get());
+            return;
         }
+        fill_rfft_weights(cfft_size, lanes, w.get());
         for (size_t k = num_elements + 1; k <= num_blocks * lanes; ++k) {
-            write(k, {F{0}, F{0.5}});
+            const size_t offset = rfft_weight_offset(k, lanes);
+            w[offset] = F{0};
+            w[offset + lanes] = F{0.5};
         }
         if (pack_paired) {
             HWY_DASSERT(w_size == cfft_size);

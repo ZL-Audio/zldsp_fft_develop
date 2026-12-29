@@ -5,9 +5,9 @@
 #define ZLDSP_FFT_COMMON_SYSTEM_HPP_
 #endif
 
+#include <algorithm>
 #include <bit>
 #include <cstddef>
-#include <utility>
 #include <vector>
 
 #include <hwy/highway.h>
@@ -27,6 +27,32 @@
 HWY_BEFORE_NAMESPACE();
 
 namespace zldsp::fft::HWY_NAMESPACE::common {
+#if defined(_WIN32)
+    /**
+     * find the first data or unified cache at the requested level
+     * @param level cache level
+     * @return cache descriptor, or an empty descriptor on failure
+     */
+    [[nodiscard]] inline CACHE_DESCRIPTOR get_cache_descriptor(const BYTE level) {
+        DWORD bytes = 0;
+        if (GetLogicalProcessorInformation(nullptr, &bytes) || GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+            return {};
+        }
+        using Info = SYSTEM_LOGICAL_PROCESSOR_INFORMATION;
+        std::vector<Info> buffer(bytes / sizeof(Info));
+        if (!GetLogicalProcessorInformation(buffer.data(), &bytes)) {
+            return {};
+        }
+        for (const auto& info : buffer) {
+            if (info.Relationship == RelationCache && info.Cache.Level == level &&
+                (info.Cache.Type == CacheData || info.Cache.Type == CacheUnified)) {
+                return info.Cache;
+            }
+        }
+        return {};
+    }
+#endif
+
     /**
      * get the data cache line size
      * @return line size in bytes, defaulting to 64
@@ -35,27 +61,18 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         size_t line_size = 64;
 #if defined(__APPLE__)
         size_t size = sizeof(line_size);
-        sysctlbyname("hw.cachelinesize", &line_size, &size, nullptr, 0);
+        if (sysctlbyname("hw.cachelinesize", &line_size, &size, nullptr, 0) != 0 || line_size == 0) {
+            return 64;
+        }
 #elif defined(__linux__) && defined(_SC_LEVEL1_DCACHE_LINESIZE)
         const long size = sysconf(_SC_LEVEL1_DCACHE_LINESIZE);
         if (size > 0) {
             line_size = static_cast<size_t>(size);
         }
 #elif defined(_WIN32)
-        DWORD buffer_size = 0;
-        GetLogicalProcessorInformation(nullptr, &buffer_size);
-        if (GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
-            const size_t num_entries = buffer_size / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION);
-            std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION> buffer(num_entries);
-            if (GetLogicalProcessorInformation(buffer.data(), &buffer_size)) {
-                for (const auto& info : buffer) {
-                    if (info.Relationship == RelationCache && info.Cache.Level == 1 &&
-                        (info.Cache.Type == CacheData || info.Cache.Type == CacheUnified)) {
-                        line_size = info.Cache.LineSize;
-                        break;
-                    }
-                }
-            }
+        const auto cache = get_cache_descriptor(1);
+        if (cache.LineSize != 0) {
+            line_size = cache.LineSize;
         }
 #endif
         return line_size;
@@ -69,27 +86,18 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
         size_t l1d_size = 32768;
 #if defined(__APPLE__)
         size_t size = sizeof(l1d_size);
-        sysctlbyname("hw.l1dcachesize", &l1d_size, &size, nullptr, 0);
+        if (sysctlbyname("hw.l1dcachesize", &l1d_size, &size, nullptr, 0) != 0 || l1d_size == 0) {
+            return 32768;
+        }
 #elif defined(__linux__) && defined(_SC_LEVEL1_DCACHE_SIZE)
         const long size = sysconf(_SC_LEVEL1_DCACHE_SIZE);
         if (size > 0) {
             l1d_size = static_cast<size_t>(size);
         }
 #elif defined(_WIN32)
-        DWORD buffer_size = 0;
-        GetLogicalProcessorInformation(nullptr, &buffer_size);
-        if (GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
-            const size_t num_entries = buffer_size / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION);
-            std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION> buffer(num_entries);
-            if (GetLogicalProcessorInformation(buffer.data(), &buffer_size)) {
-                for (const auto& info : buffer) {
-                    if (info.Relationship == RelationCache && info.Cache.Level == 1 &&
-                        (info.Cache.Type == CacheData || info.Cache.Type == CacheUnified)) {
-                        l1d_size = info.Cache.Size;
-                        break;
-                    }
-                }
-            }
+        const auto cache = get_cache_descriptor(1);
+        if (cache.Size != 0) {
+            l1d_size = cache.Size;
         }
 #endif
         return l1d_size;
@@ -110,41 +118,60 @@ namespace zldsp::fft::HWY_NAMESPACE::common {
             l2_size = static_cast<size_t>(size);
         }
 #elif defined(_WIN32)
-        DWORD buffer_size = 0;
-        GetLogicalProcessorInformation(nullptr, &buffer_size);
-        if (GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
-            const size_t num_entries = buffer_size / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION);
-            std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION> buffer(num_entries);
-            if (GetLogicalProcessorInformation(buffer.data(), &buffer_size)) {
-                for (const auto& info : buffer) {
-                    if (info.Relationship == RelationCache && info.Cache.Level == 2 &&
-                        (info.Cache.Type == CacheData || info.Cache.Type == CacheUnified)) {
-                        l2_size = info.Cache.Size;
-                        break;
-                    }
-                }
-            }
+        const auto cache = get_cache_descriptor(2);
+        if (cache.Size != 0) {
+            l2_size = cache.Size;
         }
 #endif
         return l2_size;
     }
 
     /**
-     * choose the hybrid CFFT thresholds from the L1 data cache size
+     * cache-dependent settings used only while constructing a plan
+     * @note hybrid_order is zero when cache queries are skipped
+     */
+    struct CFFTConfig {
+        size_t micro_order;
+        size_t hybrid_order = 0;
+        size_t l1_size = 0;
+        size_t line_size = 0;
+    };
+
+    /**
+     * select the Stockham leaf order and read each required cache property once
+     * @note orders up to 9 use the Stockham path without any cache queries
      * @tparam F scalar type
-     * @return maximum leaf order followed by the first hybrid order
+     * @param cfft_order base-2 logarithm of the complex length, packed for RFFT
+     * @return leaf order, first hybrid order and cache sizes in bytes for hybrid plans
      */
     template <typename F>
-    [[nodiscard]] inline std::pair<size_t, size_t> get_hybrid_order_thresholds() {
+    [[nodiscard]] inline constexpr CFFTConfig get_cfft_config(const size_t cfft_order) {
+        if (cfft_order <= 9) {
+            return {cfft_order};
+        }
+
+#if defined(_WIN32)
+        const auto cache = get_cache_descriptor(1);
+        const size_t l1_size = cache.Size != 0 ? cache.Size : 32768;
+#else
         const size_t l1_size = get_l1d_cache_size();
-        const size_t max_l1_elements = l1_size / (8 * sizeof(F));
-        const size_t max_l1_order =
-            (max_l1_elements == 0) ? static_cast<size_t>(0) : static_cast<size_t>(std::bit_width(max_l1_elements) - 1);
+#endif
+        // keep both leaf parities at order 6 or above
+        const size_t max_l1_elements = std::max<size_t>(128, l1_size / (8 * sizeof(F)));
+        const size_t max_l1_order = std::bit_width(max_l1_elements) - 1;
+        const size_t hybrid_order = max_l1_order + 3;
+        if (cfft_order < hybrid_order) {
+            return {cfft_order, hybrid_order};
+        }
 
-        // the first two hybrid orders both use two radix-4 macro stages (16 leaves)
-        const size_t hybrid_switch_order = max_l1_order + 3;
-
-        return {max_l1_order, hybrid_switch_order};
+        // radix-4 stages preserve order parity
+        const size_t micro_order = max_l1_order - (cfft_order - max_l1_order) % 2;
+#if defined(_WIN32)
+        const size_t line_size = cache.LineSize != 0 ? cache.LineSize : 64;
+#else
+        const size_t line_size = get_cache_line_size();
+#endif
+        return {micro_order, hybrid_order, l1_size, line_size};
     }
 }
 

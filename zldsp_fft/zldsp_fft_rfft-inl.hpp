@@ -93,17 +93,17 @@ namespace zldsp::fft::HWY_NAMESPACE {
          * prepare the RFFT plan without allocating transform scratch
          * @param rfft_order base-2 logarithm of the real sample count (order >= 1)
          */
-        explicit RFFTPlan(const size_t rfft_order) : RFFTPlan(rfft_order, common::get_hybrid_order_thresholds<F>()) {
+        explicit RFFTPlan(const size_t rfft_order) : RFFTPlan(rfft_order, common::get_cfft_config<F>(rfft_order - 1)) {
         }
 
     private:
         /**
          * plan the packed CFFT and place its intermediate buffers in scratch
          * @param rfft_order base-2 logarithm of the real sample count (order >= 1)
-         * @param thresholds maximum leaf order and first hybrid order
+         * @param config leaf order and cache settings for the packed CFFT
          */
-        RFFTPlan(const size_t rfft_order, const std::pair<size_t, size_t> thresholds) :
-            state_(common::make_cfft_state<F>(rfft_order - 1, thresholds)), rfft_size_(size_t{1} << rfft_order) {
+        RFFTPlan(const size_t rfft_order, const common::CFFTConfig& config) :
+            state_(common::make_cfft_state<F>(rfft_order - 1, config)), rfft_size_(size_t{1} << rfft_order) {
             if (state_.cfft_order < 6) {
                 forward_cfft_output_ = {0, state_.cfft_size};
                 backward_cfft_input_ = forward_cfft_output_;
@@ -118,17 +118,17 @@ namespace zldsp::fft::HWY_NAMESPACE {
                 backward_cfft_input_ = {0, state_.micro_stride};
                 scratch_size_ = state_.scratch_size;
                 if constexpr (common::kernels::kPairedStockhamRFFT) {
-                    paired_stockham_ = common::use_paired_stockham_rfft<F>(state_.cfft_order, thresholds.second);
+                    paired_stockham_ = common::use_paired_stockham_rfft<F>(state_.cfft_order, config.hybrid_order);
                     if (paired_stockham_) {
                         // squared magnitudes benefit consistently only at the last order before the hybrid path
-                        paired_stockham_sqr_mag_ = state_.cfft_order + 1 == thresholds.second;
+                        paired_stockham_sqr_mag_ = state_.cfft_order + 1 == config.hybrid_order;
                         scratch_size_ += 2 * common::paired_stockham_step<F>(state_.cfft_size);
                     }
                 }
             } else {
-                const size_t rfft_workspace_stride = state_.cfft_size + common::get_cache_color_padding<F>();
-                const size_t rfft_workspace =
-                    common::align_scratch_count<F>(state_.scratch_size) + common::get_cache_color_padding<F>();
+                const size_t padding = common::get_cache_color_padding<F>(config.line_size);
+                const size_t rfft_workspace_stride = state_.cfft_size + padding;
+                const size_t rfft_workspace = common::align_scratch_count<F>(state_.scratch_size) + padding;
                 forward_cfft_output_ = {rfft_workspace, rfft_workspace + rfft_workspace_stride};
                 backward_cfft_input_ = forward_cfft_output_;
                 scratch_size_ = rfft_workspace + 2 * rfft_workspace_stride;

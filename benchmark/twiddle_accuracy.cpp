@@ -8,6 +8,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <random>
@@ -149,9 +150,13 @@ namespace {
         }
     }
 
+    size_t split_width(const unsigned order) {
+        return size_t{1} << (order > 10 ? std::min((order - 3) / 2, order - 10) : 0);
+    }
+
     std::vector<size_t> sampled_indices(const unsigned order) {
         const size_t n = size_t{1} << order, last = n / 8;
-        const size_t split = size_t{1} << (order > 3 ? (order - 3) / 2 : 0);
+        const size_t split = split_width(order);
         std::vector<size_t> indices{0, last};
         const auto neighbors = [&](const size_t k) {
             if (k > 0 && k <= last) indices.push_back(k - 1);
@@ -176,9 +181,26 @@ namespace {
         return indices;
     }
 
+    template <typename F>
+    void grouped_roots(const tw::SplitTable& table, const size_t n, const size_t last) {
+        size_t next = 0;
+        tw::SplitTable::generate<F>(n, last, [&](const size_t k, const auto root) {
+            using Bytes = std::array<std::byte, sizeof(root)>;
+            if (k != next || k > last || std::bit_cast<Bytes>(root) != std::bit_cast<Bytes>(table.octant<F>(k))) {
+                throw std::runtime_error("Grouped root differs from indexed lookup");
+            }
+            ++next;
+        });
+        if (next != last + 1) throw std::runtime_error("Missing grouped roots");
+    }
+
     void grid(const unsigned order, const bool exhaustive, Oracle& oracle, Stats& stats) {
         const size_t n = size_t{1} << order;
         const tw::SplitTable table(n, n / 8);
+        // check partial final groups on sampled orders
+        const size_t last = exhaustive ? n / 8 : 2 * split_width(order) + 1;
+        grouped_roots<float>(table, n, last);
+        grouped_roots<double>(table, n, last);
         const auto check = [&](const size_t k) {
             const auto a = table.octant<double>(k);
             const auto f = table.octant<float>(k);
@@ -254,9 +276,12 @@ namespace {
 
     template <typename F>
     void emitted(const unsigned order, Oracle& oracle, Stats& stats) {
+        // constant evaluation rules out any system calls
+        static_assert(fft::get_cfft_config<F>(9).micro_order == 9);
         const size_t n = size_t{1} << order;
         constexpr size_t lanes = hn::MaxLanes(hn::ScalableTag<F>());
         const auto state = fft::make_cfft_state<F>(order);
+        if (order <= 9 && state.micro_order != order) throw std::runtime_error("Unexpected hybrid CFFT");
         const auto component = [&](const F value, const size_t k, const size_t denominator, const bool sine) {
             stats.coefficient(value, oracle.get(k, denominator, sine, false, true), "stored CFFT", denominator, k);
         };
@@ -318,7 +343,11 @@ namespace {
             offset += count;
         }
         hwy::AlignedFreeUniquePtr<F[]> weights;
-        const bool paired = fft::use_paired_stockham_rfft<F>(order - 1, fft::get_hybrid_order_thresholds<F>().second);
+        const auto config = fft::get_cfft_config<F>(order - 1);
+        const bool paired = fft::use_paired_stockham_rfft<F>(order - 1, config.hybrid_order);
+        if (order <= 10 && (config.micro_order != order - 1 || config.hybrid_order != 0 || paired)) {
+            throw std::runtime_error("Unexpected cache-dependent RFFT plan");
+        }
         fft::generate_rfft_pre_post_w(order - 1, weights, paired);
         if (order == 1) {
             if (weights) throw std::runtime_error("Unexpected order-1 RFFT weights");

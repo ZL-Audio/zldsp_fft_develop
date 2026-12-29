@@ -66,7 +66,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
      * @param lo correction no larger in magnitude than hi
      * @return rounded sum and its residual
      */
-    [[nodiscard]] inline DoubleDouble normalize(const double hi, const double lo) noexcept {
+    [[nodiscard]] inline constexpr DoubleDouble normalize(const double hi, const double lo) noexcept {
         const double sum = hi + lo;
         return {sum, lo - (sum - hi)};
     }
@@ -104,6 +104,14 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
         return {hi, lo};
     }
 
+    /**
+     * multiply two double-double values
+     * @tparam renormalize false to defer normalization to the following addition
+     * @param a first factor
+     * @param b second factor
+     * @return leading product and its correction
+     */
+    template <bool renormalize = true>
     [[nodiscard]] inline DoubleDouble multiply(const DoubleDouble a, const DoubleDouble b) noexcept {
         const auto p = product(a.hi, b.hi);
 #if HWY_NATIVE_FMA
@@ -111,11 +119,15 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
         auto tail = hn::Set(d, a.lo * b.lo);
         tail = hn::MulAdd(hn::Set(d, a.hi), hn::Set(d, b.lo), tail);
         tail = hn::MulAdd(hn::Set(d, a.lo), hn::Set(d, b.hi), tail);
-        return normalize(p.hi, hn::GetLane(tail) + p.lo);
+        const double lo = hn::GetLane(tail) + p.lo;
 #else
-        const double tail = ((a.lo * b.lo + a.hi * b.lo) + a.lo * b.hi) + p.lo;
-        return normalize(p.hi, tail);
+        const double lo = ((a.lo * b.lo + a.hi * b.lo) + a.lo * b.hi) + p.lo;
 #endif
+        if constexpr (renormalize) {
+            return normalize(p.hi, lo);
+        } else {
+            return {p.hi, lo};
+        }
     }
 
     /**
@@ -123,7 +135,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
      * @param a first-quadrant anchor
      * @return cos(theta) / 2 and (1 + sin(theta)) / 2
      */
-    [[nodiscard]] inline Pair<double> rfft_weights(const Anchor a) noexcept {
+    [[nodiscard]] inline constexpr Pair<double> rfft_weights(const Anchor a) noexcept {
         const auto sum = normalize(1.0, a.s.hi);
         const auto shifted = normalize(sum.hi, sum.lo + a.s.lo);
         return {0.5 * a.c.hi, 0.5 * shifted.hi};
@@ -134,7 +146,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
      * @param a first-quadrant cosine and sine
      * @return cos(theta) / 2 and (1 + sin(theta)) / 2
      */
-    [[nodiscard]] inline Pair<float> rfft_weights(const Pair<double> a) noexcept {
+    [[nodiscard]] inline constexpr Pair<float> rfft_weights(const Pair<double> a) noexcept {
         return {static_cast<float>(0.5 * a.c), static_cast<float>(0.5 * (1.0 + a.s))};
     }
 
@@ -147,7 +159,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
 
     public:
         /**
-         * build coarse and fine anchors for orders above kGridOrder
+         * build fine anchors and any coarse anchors missing from the embedded grid
          * @param n power of two, at least 4
          * @param last largest requested index, at most n / 8
          */
@@ -157,17 +169,15 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
             if (order_ <= kGridOrder) {
                 return;
             }
-            shift_ = (order_ - 3) / 2;
+            const unsigned grid_shift = order_ - kGridOrder;
+            shift_ = std::min((order_ - 3) / 2, grid_shift);
             mask_ = (size_t{1} << shift_) - 1;
-            fine_offset_ = (last >> shift_) + 1;
+            fine_offset_ = shift_ == grid_shift ? 0 : (last >> shift_) + 1;
             turns_scale_ = std::ldexp(1.0, -static_cast<int>(order_));
-            anchors_.reserve(fine_offset_ + std::min(mask_, last) + 1);
-            for (size_t q = 0; q < fine_offset_; ++q) {
-                anchors_.push_back(anchor(q << shift_));
-            }
-            for (size_t r = 0; r <= std::min(mask_, last); ++r) {
-                anchors_.push_back(anchor(r));
-            }
+            const size_t fine_count = std::min(mask_, last) + 1;
+            anchors_.reserve(fine_offset_ + fine_count);
+            append_anchors(fine_offset_, shift_);
+            append_anchors(fine_count, 0);
         }
 
         /**
@@ -180,30 +190,78 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
         [[nodiscard]] inline auto octant(const size_t index) const noexcept {
             static_assert(std::is_same_v<F, float> || std::is_same_v<F, double>);
             if (order_ <= kGridOrder) {
-                const auto& a = detail::twiddle::kAnchors[index << (kGridOrder - order_)];
-                if constexpr (std::is_same_v<F, float>) {
-                    return Pair<double>{a.c.hi, a.s.hi};
-                } else {
-                    return a;
-                }
+                return grid_root<F>(index << (kGridOrder - order_));
             }
-            const auto& a = anchors_[index >> shift_];
-            const auto& b = anchors_[fine_offset_ + (index & mask_)];
-            if constexpr (std::is_same_v<F, float>) {
-                // combine anchor high words for float storage
-                return Pair<double>{a.c.hi * b.c.hi - a.s.hi * b.s.hi, a.s.hi * b.c.hi + a.c.hi * b.s.hi};
-            } else {
-                if ((index & mask_) == 0) {
-                    return a;
+            const size_t q = index >> shift_, r = index & mask_;
+            return combine<F>(coarse_anchors()[q], anchors_[fine_offset_ + r], q, r);
+        }
+
+        /**
+         * emit first-octant roots in increasing index order
+         * @tparam F twiddle storage type
+         * @tparam Write callback type
+         * @param n power of two, at least 4
+         * @param last inclusive upper bound, at most n / 8
+         * @param write receives each index and root before narrowing
+         */
+        template <typename F, typename Write>
+        static inline constexpr void generate(const size_t n, const size_t last, const Write& write) {
+            static_assert(std::is_same_v<F, float> || std::is_same_v<F, double>);
+            assert(n >= 4 && std::has_single_bit(n) && last <= n / 8);
+            if (n <= (size_t{1} << kGridOrder)) {
+                const unsigned shift = kGridOrder - static_cast<unsigned>(std::countr_zero(n));
+                for (size_t k = 0; k <= last; ++k) {
+                    write(k, grid_root<F>(k << shift));
                 }
-                if ((index >> shift_) == 0) {
-                    return b;
-                }
-                return rotate(a, b);
+                return;
             }
+            SplitTable(n, last).visit<F>(last, write);
         }
 
     private:
+        template <typename F>
+        [[nodiscard]] static inline constexpr auto grid_root(const size_t index) noexcept {
+            const auto& a = detail::twiddle::kAnchors[index];
+            if constexpr (std::is_same_v<F, float>) {
+                return Pair<double>{a.c.hi, a.s.hi};
+            } else {
+                return a;
+            }
+        }
+
+        [[nodiscard]] const Anchor* coarse_anchors() const noexcept {
+            return fine_offset_ == 0 ? detail::twiddle::kAnchors : anchors_.data();
+        }
+
+        template <typename F>
+        [[nodiscard]] static inline auto combine(const Anchor& a, const Anchor& b, const size_t q,
+                                                 const size_t r) noexcept {
+            if constexpr (std::is_same_v<F, float>) {
+                return Pair<double>{a.c.hi * b.c.hi - a.s.hi * b.s.hi, a.s.hi * b.c.hi + a.c.hi * b.s.hi};
+            } else {
+                if (r == 0) {
+                    return a;
+                }
+                return q == 0 ? b : rotate(a, b);
+            }
+        }
+
+        // reuse one coarse rotation per group of fine roots
+        template <typename F, typename Write>
+        void visit(const size_t last, const Write& write) const {
+            const auto* const coarse = coarse_anchors();
+            const auto* const fine = anchors_.data() + fine_offset_;
+            const size_t width = mask_ + 1;
+            for (size_t i = 0; i <= last; i += width) {
+                const size_t q = i >> shift_;
+                const auto& a = coarse[q];
+                const size_t stop = std::min(mask_, last - i);
+                for (size_t j = 0; j <= stop; ++j) {
+                    write(i + j, combine<F>(a, fine[j], q, j));
+                }
+            }
+        }
+
         /**
          * combine two rotations in double-double precision
          * @param a base anchor
@@ -211,22 +269,19 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
          * @return anchor for the sum of the angles
          */
         [[nodiscard]] static inline Anchor rotate(const Anchor& a, const Anchor& b) noexcept {
-            return {add(multiply(a.c, b.c), negate(multiply(a.s, b.s))), add(multiply(a.s, b.c), multiply(a.c, b.s))};
+            // first-octant sums allow normalization after the two products are combined
+            return {add(multiply<false>(a.c, b.c), negate(multiply<false>(a.s, b.s))),
+                    add(multiply<false>(a.s, b.c), multiply<false>(a.c, b.s))};
         }
 
         /**
-         * rotate the lower grid root by the residual angle
-         * @param index first-octant index
-         * @return coarse or fine anchor
+         * evaluate a power-of-two root below the first nonzero grid point
+         * @param index positive root index less than n / 1024
+         * @return compensated cosine and sine
          */
-        [[nodiscard]] inline Anchor anchor(const size_t index) const noexcept {
-            const unsigned coarse_shift = order_ - kGridOrder;
-            const auto a = detail::twiddle::kAnchors[index >> coarse_shift];
-            const size_t residual = index & ((size_t{1} << coarse_shift) - 1);
-            if (residual == 0) {
-                return a;
-            }
-            const double u = static_cast<double>(residual) * turns_scale_;
+        [[nodiscard]] inline Anchor seed(const size_t index) const noexcept {
+            assert(std::has_single_bit(index) && index < (size_t{1} << (order_ - kGridOrder)));
+            const double u = static_cast<double>(index) * turns_scale_;
             const auto t = multiply({u, 0.0}, detail::twiddle::kTau);
             const auto z = multiply(t, t);
             auto ps = detail::twiddle::kSinResidual[4];
@@ -237,7 +292,31 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
             }
             const auto s = add(t, multiply(multiply(t, z), ps));
             const auto c = add({1.0, 0.0}, multiply(z, pc));
-            return rotate(a, {c, s});
+            return {c, s};
+        }
+
+        /**
+         * append a coarse or fine sequence using previously computed rotations
+         * @param count number of anchors including the identity
+         * @param step base-2 logarithm of the index stride
+         */
+        void append_anchors(const size_t count, const unsigned step) {
+            const size_t start = anchors_.size();
+            const unsigned gap = order_ - kGridOrder;
+            const size_t mask = (size_t{1} << gap) - 1;
+            for (size_t j = 0; j < count; ++j) {
+                const size_t index = j << step;
+                if ((index & mask) == 0) {
+                    anchors_.push_back(detail::twiddle::kAnchors[index >> gap]);
+                } else if (std::has_single_bit(j)) {
+                    anchors_.push_back(seed(index));
+                } else {
+                    // clearing the lowest set bit gives two earlier entries
+                    const size_t rest = j & (j - 1);
+                    const size_t bit = j - rest;
+                    anchors_.push_back(rotate(anchors_[start + rest], anchors_[start + bit]));
+                }
+            }
         }
 
         unsigned order_, shift_ = 0;
@@ -255,12 +334,10 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
      * @param write receives the forward root p at index (m + 1) * k as write(m, k, p)
      */
     template <typename F, size_t harmonics = 3, typename Write>
-    inline void generate_radix4(const size_t n, const Write& write) {
+    inline constexpr void generate_radix4(const size_t n, const Write& write) {
         static_assert(harmonics == 2 || harmonics == 3);
         const size_t quarter = n / 4, half_n = n / 2, last = n / 8;
-        const SplitTable table(n, last);
-        for (size_t k = 0; k <= last; ++k) {
-            const auto a = table.octant<F>(k);
+        SplitTable::generate<F>(n, last, [&](const size_t k, const auto a) {
             Pair<F> p;
             if constexpr (std::is_same_v<F, float>) {
                 p = {static_cast<float>(a.c), static_cast<float>(a.s)};
@@ -301,7 +378,7 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
                     third(half_n + k, {-p.c, p.s});
                 }
             }
-        }
+        });
     }
 
     /**
@@ -319,16 +396,14 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
         explicit Stage(const size_t n, const size_t max_index) :
             n_(n) {
             const size_t last = std::min(n / 8, max_index);
-            const SplitTable table(n, last);
             roots_.reserve(last + 1);
-            for (size_t k = 0; k <= last; ++k) {
-                const auto a = table.octant<F>(k);
+            SplitTable::generate<F>(n, last, [&](const size_t, const auto a) {
                 if constexpr (std::is_same_v<F, float>) {
                     roots_.push_back({static_cast<float>(a.c), static_cast<float>(a.s)});
                 } else {
                     roots_.push_back({a.c.hi, a.s.hi});
                 }
-            }
+            });
         }
 
         /**
@@ -360,6 +435,71 @@ namespace zldsp::fft::HWY_NAMESPACE::common::twiddle {
         size_t n_;
         std::vector<Pair<F>> roots_;
     };
+}
+
+// matching floating-point settings allow the table writers to inline
+namespace zldsp::fft::HWY_NAMESPACE::common {
+    /**
+     * generate dense radix-4 twiddle factors directly into SIMD blocks
+     * @tparam F scalar type
+     * @tparam lanes number of positions in each vector block
+     * @tparam harmonics number of roots per position (2 for macro DIF, 3 for Stockham)
+     * @param width butterfly positions per arm
+     * @param w space for 2 * harmonics * max(width, lanes) scalars
+     */
+    template <typename F, size_t lanes, size_t harmonics = 3>
+    inline constexpr void generate_dense_radix4_w(const size_t width, F* const w) {
+        const auto write = [&](const size_t m, const size_t k, const twiddle::Pair<F> p) {
+            const size_t offset = ((k / lanes) * harmonics + m) * 2 * lanes + k % lanes;
+            w[offset] = p.c;
+            w[offset + lanes] = p.s;
+        };
+        twiddle::generate_radix4<F, harmonics>(width << 2, write);
+        // repeat small stages to fill SIMD lanes
+        for (size_t k = width; k < lanes; ++k) {
+            for (size_t m = 0; m < harmonics; ++m) {
+                w[2 * m * lanes + k] = w[2 * m * lanes + (k & (width - 1))];
+                w[(2 * m + 1) * lanes + k] = w[(2 * m + 1) * lanes + (k & (width - 1))];
+            }
+        }
+    }
+
+    /**
+     * locate a bin in alternating cosine and shifted sine vectors
+     * @param bin positive bin index starting at 1
+     * @param lanes number of weights per vector
+     * @return scalar offset of the cosine weight
+     */
+    [[nodiscard]] HWY_INLINE constexpr size_t rfft_weight_offset(const size_t bin, const size_t lanes) noexcept {
+        const size_t i = bin - 1;
+        return i + (i & (size_t{0} - lanes));
+    }
+
+    /**
+     * write the ordinary RFFT weights from first-octant roots and their reflections
+     * @tparam F scalar type
+     * @param cfft_size packed complex length, at least 2
+     * @param lanes weights per vector
+     * @param w destination in alternating cosine and shifted sine vectors
+     */
+    template <typename F>
+    inline constexpr void fill_rfft_weights(const size_t cfft_size, const size_t lanes, F* const w) {
+        const size_t rfft_size = cfft_size << 1;
+        const size_t num_elements = cfft_size / 2;
+        const auto write = [&](const size_t index, const twiddle::Pair<F> p) {
+            const size_t offset = rfft_weight_offset(index, lanes);
+            w[offset] = p.c;
+            w[offset + lanes] = p.s;
+        };
+        twiddle::SplitTable::generate<F>(rfft_size, num_elements / 2, [&](const size_t k, const auto a) {
+            if (k != 0) {
+                write(k, twiddle::rfft_weights(a));
+            }
+            if (k != num_elements - k) {
+                write(num_elements - k, twiddle::rfft_weights(decltype(a){a.s, a.c}));
+            }
+        });
+    }
 }
 
 HWY_AFTER_NAMESPACE();
